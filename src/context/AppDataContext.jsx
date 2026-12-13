@@ -4,6 +4,34 @@ import {
   createNotificationRecord,
   buildInitialNotificationsForUser,
 } from '../utils/notifications';
+import {
+  ADMIN_STORAGE_KEY,
+  generateSaltHex,
+  getEnvDevAdminRecord,
+  hashAdminPassword,
+  sanitizeAdminSession,
+  verifyAdminPassword,
+} from '../utils/adminAuth';
+import {
+  ADMIN_ACTIVITY_STORAGE_KEY,
+  COMMUNITIES_STORAGE_KEY,
+  ACCOUNT_STATUS,
+  buildUnifiedUsersList,
+  normalizeRoleKey,
+  normalizeUserRecord,
+  validateUserForm,
+  checkAdminAccountGuard,
+} from '../utils/userManagement';
+import { VERIFICATION_STATUS } from '../utils/studentVerification';
+import { ALUMNI_VERIFICATION_STATUS } from '../utils/alumniVerification';
+import {
+  COMMUNITY_REQUESTS_STORAGE_KEY,
+  COMMUNITY_CREDENTIALS_STORAGE_KEY,
+  COMMUNITY_REQUEST_STATUS,
+  sanitizeCommunityRequest,
+  validateCommunityRequestForm,
+  canManageCommunity,
+} from '../utils/communityRequests';
 import { createInitialCommunityDashboardState } from '../data/communityDashboardSeed';
 import {
   normalizeHttpUrl,
@@ -13,6 +41,22 @@ import {
   validateResumeUrl,
   validateResumeFile,
 } from '../utils/professionalLinks';
+import {
+  OFFICIAL_ANNOUNCEMENTS_STORAGE_KEY,
+  COMMUNITY_UPDATES_STORAGE_KEY,
+  FEED_POST_TYPES,
+  INITIAL_OFFICIAL_ANNOUNCEMENTS,
+  normalizeTargetAudience,
+  normalizeTargetBranches,
+  formatAnnouncementAudienceSummary,
+  resolveAnnouncementNotificationRecipients,
+  canUserPublishCommunityPost,
+  canUserEditPost,
+  canUserDeletePost,
+  canUserPinPost,
+  getVisibleOfficialAnnouncementsForUser,
+  validateOfficialAnnouncementForm,
+} from '../utils/announcementsFeed';
 import {
   CAMPUS_BRANCHES,
   matchesBranch,
@@ -265,10 +309,33 @@ const DEFAULT_MEMBER_PROFILES = {
 
 export function AppDataProvider({ children }) {
   const [currentUser, setCurrentUser] = useLocalStorage('vistara-current-user', null);
+  const [adminAccounts, setAdminAccounts] = useLocalStorage(ADMIN_STORAGE_KEY, []);
   const [alumni, setAlumni] = useLocalStorage('vistara-alumni-v1', INITIAL_ALUMNI);
   const [students, setStudents] = useLocalStorage('vistara-students-v1', INITIAL_STUDENTS);
-  const [communities, setCommunities] = useState(INITIAL_COMMUNITIES);
-  const [communityUpdates, setCommunityUpdates] = useState(INITIAL_COMMUNITY_UPDATES);
+  const [communities, setCommunities] = useLocalStorage(
+    COMMUNITIES_STORAGE_KEY,
+    INITIAL_COMMUNITIES
+  );
+  const [communityRequests, setCommunityRequests] = useLocalStorage(
+    COMMUNITY_REQUESTS_STORAGE_KEY,
+    []
+  );
+  const [communityCredentials, setCommunityCredentials] = useLocalStorage(
+    COMMUNITY_CREDENTIALS_STORAGE_KEY,
+    {}
+  );
+  const [adminActivityLogs, setAdminActivityLogs] = useLocalStorage(
+    ADMIN_ACTIVITY_STORAGE_KEY,
+    []
+  );
+  const [officialAnnouncements, setOfficialAnnouncements] = useLocalStorage(
+    OFFICIAL_ANNOUNCEMENTS_STORAGE_KEY,
+    INITIAL_OFFICIAL_ANNOUNCEMENTS
+  );
+  const [communityUpdates, setCommunityUpdates] = useLocalStorage(
+    COMMUNITY_UPDATES_STORAGE_KEY,
+    INITIAL_COMMUNITY_UPDATES
+  );
   const [alumniPosts, setAlumniPosts] = useLocalStorage('vistara-alumni-posts', INITIAL_ALUMNI_POSTS);
   const [projects, setProjects] = useLocalStorage('vistara-projects-v1', INITIAL_PROJECTS);
   const [questions, setQuestions] = useState(INITIAL_QUESTIONS);
@@ -286,6 +353,12 @@ export function AppDataProvider({ children }) {
 
   const communitiesRef = useRef(communities);
   communitiesRef.current = communities;
+  const communityRequestsRef = useRef(communityRequests);
+  communityRequestsRef.current = communityRequests;
+  const communityCredentialsRef = useRef(communityCredentials);
+  communityCredentialsRef.current = communityCredentials;
+  const officialAnnouncementsRef = useRef(officialAnnouncements);
+  officialAnnouncementsRef.current = officialAnnouncements;
   const communityUpdatesRef = useRef(communityUpdates);
   communityUpdatesRef.current = communityUpdates;
   const hackathonsRef = useRef(hackathons);
@@ -304,8 +377,42 @@ export function AppDataProvider({ children }) {
   peersByUserRef.current = peersByUser;
   const messagesByThreadRef = useRef(messagesByThread);
   messagesByThreadRef.current = messagesByThread;
+  const adminAccountsRef = useRef(adminAccounts);
+  adminAccountsRef.current = adminAccounts;
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
+
+  useEffect(() => {
+    const devAdmin = getEnvDevAdminRecord();
+    if (!devAdmin) return;
+    setAdminAccounts((prev) => {
+      const safeList = Array.isArray(prev) ? prev : [];
+      const existing = safeList.find((acc) => acc.id === devAdmin.id);
+      if (existing) {
+        if (
+          existing.passwordSalt === devAdmin.passwordSalt &&
+          existing.passwordHash === devAdmin.passwordHash &&
+          existing.role === 'admin'
+        ) {
+          return prev;
+        }
+        return safeList.map((acc) =>
+          acc.id === devAdmin.id
+            ? {
+                ...devAdmin,
+                ...acc,
+                email: devAdmin.email,
+                passwordSalt: devAdmin.passwordSalt,
+                passwordHash: devAdmin.passwordHash,
+                role: 'admin',
+              }
+            : acc
+        );
+      }
+      const filtered = safeList.filter((acc) => acc.email !== devAdmin.email);
+      return [{ ...devAdmin, accountStatus: ACCOUNT_STATUS.ACTIVE }, ...filtered];
+    });
+  }, [setAdminAccounts]);
 
   const findMemberProfile = useCallback((memberId, memberName = '') => {
     const all = [
@@ -353,7 +460,7 @@ export function AppDataProvider({ children }) {
   }, [findMemberProfile]);
 
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || currentUser.role === 'admin') return;
     setNotificationsByUser((prev) => {
       const safePrev = prev && typeof prev === 'object' ? prev : {};
       const existing = safePrev[currentUser.id];
@@ -562,16 +669,98 @@ export function AppDataProvider({ children }) {
   );
 
   const loginAsRole = useCallback(
-    (roleKey, customEmail) => {
+    async (roleKey, customEmail, password = '') => {
       const safeRole =
         roleKey === 'alumni' ? 'alumni' : roleKey === 'community' ? 'community' : 'student';
       const preset = DEFAULT_MEMBER_PROFILES[safeRole] || DEFAULT_MEMBER_PROFILES.student;
-      const persistedRecord =
+      const rolePool =
         safeRole === 'student'
-          ? (studentsRef.current || []).find((s) => s.id === preset.id)
+          ? studentsRef.current || []
           : safeRole === 'alumni'
-          ? (alumniRef.current || []).find((a) => a.id === preset.id)
-          : (communitiesRef.current || []).find((c) => c.id === preset.id);
+          ? alumniRef.current || []
+          : communitiesRef.current || [];
+
+      const trimmedCustomEmail = String(customEmail || '').trim().toLowerCase();
+      const emailMatchedRecord = trimmedCustomEmail
+        ? rolePool.find(
+            (rec) => rec?.email && String(rec.email).trim().toLowerCase() === trimmedCustomEmail
+          )
+        : null;
+
+      if (safeRole === 'community' && trimmedCustomEmail && !emailMatchedRecord) {
+        const pendingOrRejectedReq = (communityRequestsRef.current || []).find(
+          (r) =>
+            r &&
+            r.communityEmail &&
+            String(r.communityEmail).trim().toLowerCase() === trimmedCustomEmail
+        );
+        if (pendingOrRejectedReq) {
+          if (pendingOrRejectedReq.status === COMMUNITY_REQUEST_STATUS.REJECTED) {
+            const err = new Error(
+              `This community request was rejected${
+                pendingOrRejectedReq.rejectionReason
+                  ? `: ${pendingOrRejectedReq.rejectionReason}`
+                  : '.'
+              }`
+            );
+            err.code = 'COMMUNITY_REQUEST_REJECTED';
+            throw err;
+          }
+          const err = new Error(
+            'This community account is not active yet and is awaiting administrator approval.'
+          );
+          err.code = 'COMMUNITY_REQUEST_PENDING';
+          throw err;
+        }
+      }
+
+      const persistedRecord = emailMatchedRecord || rolePool.find((rec) => rec.id === preset.id);
+
+      if (persistedRecord?.deletedAt) {
+        const err = new Error(
+          'Access denied: this account has been deactivated by a campus administrator.'
+        );
+        err.code = 'ACCOUNT_DEACTIVATED';
+        throw err;
+      }
+
+      if (persistedRecord?.accountStatus === ACCOUNT_STATUS.SUSPENDED) {
+        const reasonSuffix = persistedRecord.suspendedReason
+          ? ` Reason: ${persistedRecord.suspendedReason}`
+          : '';
+        const err = new Error(
+          `Access denied: this account is currently suspended.${reasonSuffix}`
+        );
+        err.code = 'ACCOUNT_SUSPENDED';
+        throw err;
+      }
+
+      if (safeRole === 'community' && emailMatchedRecord) {
+        const credsMap = communityCredentialsRef.current || {};
+        const matchedCred = Object.values(credsMap).find(
+          (c) =>
+            c &&
+            ((c.communityId && c.communityId === emailMatchedRecord.id) ||
+              (c.email && c.email.trim().toLowerCase() === trimmedCustomEmail))
+        );
+        if (matchedCred) {
+          if (!matchedCred.active) {
+            const err = new Error('This community account is not active yet.');
+            err.code = 'COMMUNITY_INACTIVE';
+            throw err;
+          }
+          const ok = await verifyAdminPassword(
+            password,
+            matchedCred.passwordSalt,
+            matchedCred.passwordHash
+          );
+          if (!ok) {
+            const err = new Error('Invalid dedicated community email or password.');
+            err.code = 'INVALID_CREDENTIALS';
+            throw err;
+          }
+        }
+      }
 
       const merged = {
         ...preset,
@@ -600,14 +789,119 @@ export function AppDataProvider({ children }) {
     [setCurrentUser]
   );
 
+  const loginAdmin = useCallback(
+    async ({ email, password }) => {
+      const normalizedEmail = String(email || '').trim().toLowerCase();
+      if (!normalizedEmail || !password) {
+        throw new Error('Enter both administrator email and password.');
+      }
+
+      const memberSources = [
+        ...(studentsRef.current || [])
+          .filter((s) => !s.deletedAt)
+          .map((s) => ({
+            email: s.email,
+            role: 'student',
+            roleLabel: 'Student',
+          })),
+        ...(alumniRef.current || [])
+          .filter((a) => !a.deletedAt)
+          .map((a) => ({
+            email: a.email,
+            role: 'alumni',
+            roleLabel: 'Alumni Mentor',
+          })),
+        ...(communitiesRef.current || [])
+          .filter((c) => !c.deletedAt)
+          .map((c) => ({
+            email: c.email,
+            role: 'community',
+            roleLabel: 'Community',
+          })),
+        ...Object.values(DEFAULT_MEMBER_PROFILES).map((p) => ({
+          email: p.email,
+          role: p.role,
+          roleLabel: p.roleLabel,
+        })),
+      ];
+
+      const matchedMember = memberSources.find(
+        (m) => m.email && m.email.trim().toLowerCase() === normalizedEmail
+      );
+      if (matchedMember) {
+        const err = new Error(
+          `Access denied: "${normalizedEmail}" belongs to a ${matchedMember.roleLabel} (${matchedMember.role.toUpperCase()}) account and is not authorized for administrator access.`
+        );
+        err.code = 'ACCESS_DENIED_ROLE';
+        throw err;
+      }
+
+      const accounts = Array.isArray(adminAccountsRef.current) ? adminAccountsRef.current : [];
+      const account = accounts.find(
+        (acc) => acc?.email && acc.email.trim().toLowerCase() === normalizedEmail
+      );
+
+      if (!account) {
+        const err = new Error('Invalid administrator email or password.');
+        err.code = 'INVALID_CREDENTIALS';
+        throw err;
+      }
+
+      if (account.role !== 'admin') {
+        const err = new Error('Access denied: Administrator privileges are required.');
+        err.code = 'ACCESS_DENIED_ROLE';
+        throw err;
+      }
+
+      if (account.deletedAt) {
+        const err = new Error(
+          'Access denied: this administrator account has been deactivated.'
+        );
+        err.code = 'ACCOUNT_DEACTIVATED';
+        throw err;
+      }
+
+      if (account.accountStatus === ACCOUNT_STATUS.SUSPENDED) {
+        const reasonSuffix = account.suspendedReason
+          ? ` Reason: ${account.suspendedReason}`
+          : '';
+        const err = new Error(
+          `Access denied: this administrator account is currently suspended.${reasonSuffix}`
+        );
+        err.code = 'ACCOUNT_SUSPENDED';
+        throw err;
+      }
+
+      const passwordMatches = await verifyAdminPassword(
+        password,
+        account.passwordSalt,
+        account.passwordHash
+      );
+      if (!passwordMatches) {
+        const err = new Error('Invalid administrator email or password.');
+        err.code = 'INVALID_CREDENTIALS';
+        throw err;
+      }
+
+      const adminSession = sanitizeAdminSession(account);
+      setCurrentUser(adminSession);
+      return adminSession;
+    },
+    [setCurrentUser]
+  );
+
   const registerUser = useCallback(
     (payload) => {
+      if (String(payload?.role || '').trim().toLowerCase() === 'admin') {
+        throw new Error('Administrator accounts cannot be created via public registration.');
+      }
       const roleKey =
         payload.role === 'alumni'
           ? 'alumni'
           : payload.role === 'community'
           ? 'community'
           : 'student';
+      const todayIso = new Date().toISOString().slice(0, 10);
       const newUser = {
         id: roleKey === 'community' ? `com-${Date.now()}` : `usr-${Date.now()}`,
         name: payload.name.trim(),
@@ -619,9 +913,9 @@ export function AppDataProvider({ children }) {
             : roleKey === 'community'
             ? 'Community'
             : 'Student',
-        jobRole: roleKey === 'alumni' ? 'Alumni Mentor' : '',
-        company: roleKey === 'alumni' ? 'Alumni Network' : '',
-        location: roleKey === 'alumni' ? 'India' : roleKey === 'community' ? 'Main Campus' : '',
+        jobRole: roleKey === 'alumni' ? String(payload.jobRole || '').trim() || 'Alumni Mentor' : '',
+        company: roleKey === 'alumni' ? String(payload.company || '').trim() || 'Alumni Network' : '',
+        location: roleKey === 'alumni' ? String(payload.location || '').trim() || 'India' : roleKey === 'community' ? 'Main Campus' : '',
         category: roleKey === 'community' ? 'Campus Club' : '',
         usn: payload.usn ? payload.usn.trim().toUpperCase() : '',
         department: payload.department,
@@ -635,7 +929,7 @@ export function AppDataProvider({ children }) {
             ? '/images/project-campus-pulse.webp'
             : '/images/avatar-5.webp',
         githubUrl: 'https://github.com/vistara',
-        linkedinUrl: '',
+        linkedinUrl: payload.linkedinUrl ? normalizeHttpUrl(payload.linkedinUrl) : '',
         resumeUrl: '',
         resumeName: '',
         resumeSize: 0,
@@ -659,7 +953,26 @@ export function AppDataProvider({ children }) {
             ? 'Student-led campus community on Vistara.'
             : 'New Vistara community member.',
         utm: payload.utm,
-        updatedAt: new Date().toISOString().slice(0, 10),
+        accountStatus: ACCOUNT_STATUS.ACTIVE,
+        ...(roleKey === 'student'
+          ? {
+              verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
+              verifiedAt: '',
+              verifiedBy: null,
+              verificationReason: '',
+            }
+          : roleKey === 'alumni'
+          ? {
+              verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
+              verificationNote: String(payload.verificationNote || '').trim(),
+              submittedAt: todayIso,
+              verifiedAt: '',
+              verifiedBy: null,
+              verificationReason: '',
+            }
+          : {}),
+        createdAt: todayIso,
+        updatedAt: todayIso,
       };
       setCurrentUser(newUser);
       if (roleKey === 'student') {
@@ -677,6 +990,8 @@ export function AppDataProvider({ children }) {
           {
             id: newUser.id,
             name: newUser.name,
+            email: newUser.email,
+            department: newUser.department,
             category: 'Campus Club',
             logo: newUser.name.slice(0, 2).toUpperCase(),
             banner: '/images/project-campus-pulse.webp',
@@ -689,6 +1004,9 @@ export function AppDataProvider({ children }) {
             organizers: [],
             upcomingEvents: [],
             description: newUser.bio,
+            accountStatus: ACCOUNT_STATUS.ACTIVE,
+            createdAt: todayIso,
+            updatedAt: todayIso,
           },
           ...prev,
         ]);
@@ -1081,40 +1399,70 @@ export function AppDataProvider({ children }) {
 
   const addCommunityUpdate = useCallback(
     (updateInput) => {
+      const actor = currentUserRef.current;
+      const targetCommunity = (communitiesRef.current || []).find(
+        (c) => c.id === updateInput?.communityId
+      );
+      if (!canUserPublishCommunityPost(targetCommunity, actor)) {
+        throw new Error(
+          'Only approved, active communities and their authorized managers can publish community posts.'
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const shouldPin = Boolean(updateInput.isPinned);
       const newUpdate = {
-        id: `cupd-${Date.now()}`,
-        communityId: updateInput.communityId || 'general',
-        communityName: updateInput.communityName || 'Campus Community',
-        category: updateInput.category || 'General',
-        author: currentUser ? currentUser.name : 'Campus Member',
-        authorRole: currentUser ? currentUser.roleLabel : 'Student',
-        title: updateInput.title.trim(),
-        content: updateInput.content.trim(),
-        schedule: updateInput.schedule || 'Upcoming',
-        createdAt: new Date().toISOString().slice(0, 10),
+        id: updateInput.id || `cupd-${Date.now()}`,
+        postType: FEED_POST_TYPES.COMMUNITY_POST,
+        communityId: targetCommunity.id,
+        communityName: targetCommunity.name,
+        communityLogo: targetCommunity.logo || '📢',
+        category: updateInput.category || targetCommunity.category || 'Community',
+        author: targetCommunity.name,
+        authorRole: `${targetCommunity.category || 'Campus'} Community`,
+        createdByUserId: actor?.id || targetCommunity.id,
+        title: String(updateInput.title || '').trim(),
+        content: String(updateInput.content || '').trim(),
+        schedule: String(updateInput.schedule || '').trim(),
+        linkUrl: updateInput.linkUrl ? String(updateInput.linkUrl).trim() : '',
+        photoUrl: updateInput.photoUrl ? String(updateInput.photoUrl).trim() : '',
+        videoUrl: updateInput.videoUrl ? String(updateInput.videoUrl).trim() : '',
+        fileAttachment: updateInput.fileAttachment || null,
+        isPinned: shouldPin,
+        pinnedBy: shouldPin ? actor?.name || targetCommunity.name : '',
+        pinnedAt: shouldPin ? nowIso : '',
+        createdAt: todayIso,
+        createdTimestamp: nowIso,
+        updatedAt: todayIso,
         likesCount: 0,
+        likedBy: [],
         commentsCount: 0,
+        comments: [],
       };
       setCommunityUpdates((prev) => [newUpdate, ...prev]);
-      const studentTargets = (studentsRef.current || []).map((s) => s.id);
+      const studentTargets = (studentsRef.current || [])
+        .filter((s) => !s.deletedAt && s.accountStatus !== ACCOUNT_STATUS.SUSPENDED)
+        .map((s) => s.id);
       appendNotifications(studentTargets, {
         type: 'announcement',
         title: `${newUpdate.communityName}: ${newUpdate.title}`,
         description: newUpdate.content,
-        targetUrl: `/communities/${newUpdate.communityId}`,
+        targetUrl: '/',
       });
       return newUpdate;
     },
-    [currentUser, appendNotifications]
+    [setCommunityUpdates, appendNotifications]
   );
 
-  const likeCommunityUpdate = useCallback((updateId) => {
-    setCommunityUpdates((prev) =>
-      prev.map((item) =>
-        item.id === updateId ? { ...item, likesCount: item.likesCount + 1 } : item
-      )
-    );
-  }, []);
+  const likeCommunityUpdate = useCallback(
+    (updateId) => {
+      const actorId = currentUserRef.current?.id || 'guest';
+      setCommunityUpdates((prev) =>
+        prev.map((item) => (item.id === updateId ? toggleItemLike(item, actorId) : item))
+      );
+    },
+    [setCommunityUpdates]
+  );
 
   const addStudent = useCallback((studentInput) => {
     const newStudent = {
@@ -1143,6 +1491,12 @@ export function AppDataProvider({ children }) {
       bio: studentInput.bio ? studentInput.bio.trim() : 'Enthusiastic engineering student eager to collaborate on projects.',
       certificates: studentInput.certificates || [],
       experiences: studentInput.experiences || [],
+      accountStatus: ACCOUNT_STATUS.ACTIVE,
+      verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
+      verifiedAt: '',
+      verifiedBy: null,
+      verificationReason: '',
+      createdAt: new Date().toISOString().slice(0, 10),
       updatedAt: new Date().toISOString().slice(0, 10),
     };
     setStudents((prev) => [newStudent, ...prev]);
@@ -1166,6 +1520,14 @@ export function AppDataProvider({ children }) {
       githubUrl: normalizeHttpUrl(alumniInput.githubUrl),
       portfolioUrl: normalizeHttpUrl(alumniInput.portfolioUrl),
       bio: alumniInput.bio ? alumniInput.bio.trim() : 'Alumni mentor happy to guide students with career planning and interview prep.',
+      accountStatus: ACCOUNT_STATUS.ACTIVE,
+      verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
+      verificationNote: String(alumniInput.verificationNote || '').trim(),
+      submittedAt: new Date().toISOString().slice(0, 10),
+      verifiedAt: '',
+      verifiedBy: null,
+      verificationReason: '',
+      createdAt: new Date().toISOString().slice(0, 10),
       updatedAt: new Date().toISOString().slice(0, 10),
     };
     setAlumni((prev) => [newAlumni, ...prev]);
@@ -1174,14 +1536,22 @@ export function AppDataProvider({ children }) {
 
   const addAlumniPost = useCallback(
     (postInput) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'alumni' || actor.accountStatus === ACCOUNT_STATUS.SUSPENDED) {
+        throw new Error('Only active signed-in alumni accounts can publish alumni posts.');
+      }
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const shouldPin = Boolean(postInput.isPinned);
       const newPost = {
         id: `apost-${Date.now()}`,
-        authorId: currentUser ? currentUser.id : 'alm-aarav-mehta',
-        author: currentUser ? currentUser.name : 'Aarav Mehta',
-        authorRole: currentUser?.jobRole
-          ? `${currentUser.jobRole} at ${currentUser.company || 'Alumni Network'}`
+        postType: FEED_POST_TYPES.ALUMNI_POST,
+        authorId: actor.id,
+        author: actor.name,
+        authorRole: actor.jobRole
+          ? `${actor.jobRole} at ${actor.company || 'Alumni Network'}`
           : 'Alumni Mentor',
-        authorAvatar: currentUser?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&h=256&q=80',
+        authorAvatar: actor.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&h=256&q=80',
         title: postInput.title.trim(),
         content: postInput.content.trim(),
         category: postInput.category || 'Mentorship',
@@ -1197,7 +1567,12 @@ export function AppDataProvider({ children }) {
         videoUrl: postInput.videoUrl ? postInput.videoUrl.trim() : '',
         fileAttachment: postInput.fileAttachment || null,
         mediaAttachments: postInput.mediaAttachments || [],
-        createdAt: new Date().toISOString().slice(0, 10),
+        isPinned: shouldPin,
+        pinnedBy: shouldPin ? actor.name : '',
+        pinnedAt: shouldPin ? nowIso : '',
+        createdAt: todayIso,
+        createdTimestamp: nowIso,
+        updatedAt: todayIso,
         likesCount: 0,
         likedBy: [],
         commentsCount: 0,
@@ -1217,7 +1592,7 @@ export function AppDataProvider({ children }) {
       });
       return newPost;
     },
-    [currentUser, setAlumniPosts, appendNotifications]
+    [setAlumniPosts, appendNotifications]
   );
 
   const toggleItemLike = (item, actorId) => {
@@ -1266,7 +1641,9 @@ export function AppDataProvider({ children }) {
         id: `acmt-${Date.now()}`,
         authorId: currentUser?.id || 'guest',
         author: currentUser?.name || 'Campus Member',
-        authorRole: currentUser?.roleLabel || 'Student',
+        authorRole:
+          currentUser?.roleLabel ||
+          (currentUser?.role === 'admin' ? 'Official Administration' : 'Student'),
         authorAvatar: currentUser?.avatar || '/images/avatar-5.webp',
         text: trimmed,
         createdAt: new Date().toISOString().slice(0, 10),
@@ -1307,6 +1684,7 @@ export function AppDataProvider({ children }) {
           if (
             target &&
             currentUser &&
+            currentUser.role !== 'admin' &&
             target.authorId !== currentUser.id &&
             post.authorId !== currentUser.id
           ) {
@@ -1828,7 +2206,12 @@ export function AppDataProvider({ children }) {
   );
 
   const notifications = useMemo(() => {
-    if (!currentUser?.id || !notificationsByUser || typeof notificationsByUser !== 'object') {
+    if (
+      !currentUser?.id ||
+      currentUser.role === 'admin' ||
+      !notificationsByUser ||
+      typeof notificationsByUser !== 'object'
+    ) {
       return [];
     }
     const rawList = Array.isArray(notificationsByUser[currentUser.id])
@@ -1920,29 +2303,1776 @@ export function AppDataProvider({ children }) {
     [currentUser?.id, setNotificationsByUser]
   );
 
+  const activeStudents = useMemo(
+    () =>
+      (students || []).filter(
+        (s) => !s?.deletedAt && s?.accountStatus !== ACCOUNT_STATUS.SUSPENDED
+      ),
+    [students]
+  );
+
+  const activeAlumni = useMemo(
+    () =>
+      (alumni || []).filter(
+        (a) => !a?.deletedAt && a?.accountStatus !== ACCOUNT_STATUS.SUSPENDED
+      ),
+    [alumni]
+  );
+
+  const activeCommunities = useMemo(
+    () =>
+      (communities || []).filter(
+        (c) => !c?.deletedAt && c?.accountStatus !== ACCOUNT_STATUS.SUSPENDED
+      ),
+    [communities]
+  );
+
+  const adminUsers = useMemo(
+    () =>
+      buildUnifiedUsersList({
+        students,
+        alumni,
+        communities,
+        adminAccounts,
+        includeDeleted: false,
+      }),
+    [students, alumni, communities, adminAccounts]
+  );
+
+  const adminUsersRef = useRef(adminUsers);
+  adminUsersRef.current = adminUsers;
+
+  const findRawUserLocation = useCallback((userId) => {
+    const stu = (studentsRef.current || []).find((r) => r.id === userId && !r.deletedAt);
+    if (stu) return { role: 'student', record: stu };
+    const alm = (alumniRef.current || []).find((r) => r.id === userId && !r.deletedAt);
+    if (alm) return { role: 'alumni', record: alm };
+    const com = (communitiesRef.current || []).find((r) => r.id === userId && !r.deletedAt);
+    if (com) return { role: 'community', record: com };
+    const adm = (adminAccountsRef.current || []).find((r) => r.id === userId && !r.deletedAt);
+    if (adm) return { role: 'admin', record: adm };
+    return null;
+  }, []);
+
+  const recordAdminActivity = useCallback(
+    ({ actionType, targetUser, reason = '', details = '' }) => {
+      const actor = currentUserRef.current;
+      const entry = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        actionType,
+        timestamp: new Date().toISOString(),
+        adminId: actor?.id || 'adm-unknown',
+        adminName: actor?.name || 'Administrator',
+        adminEmail: actor?.email || '',
+        targetId: targetUser?.id || '',
+        targetName: targetUser?.name || 'Unknown User',
+        targetEmail: targetUser?.email || '',
+        targetRole: targetUser?.roleDisplay || String(targetUser?.role || '').toUpperCase(),
+        reason: String(reason || '').trim(),
+        details: String(details || '').trim(),
+        provisional: true,
+      };
+      setAdminActivityLogs((prev) => [entry, ...(Array.isArray(prev) ? prev : [])].slice(0, 150));
+      return entry;
+    },
+    [setAdminActivityLogs]
+  );
+
+  const adminCreateUser = useCallback(
+    async (payload) => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: only signed-in administrators can create users.');
+      }
+      const role = normalizeRoleKey(payload?.role);
+      const validationErrors = validateUserForm(payload, {
+        mode: 'create',
+        existingUsers: adminUsersRef.current,
+        requireAdminPassword: role === 'admin',
+      });
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0];
+        const err = new Error(firstMsg);
+        err.fieldErrors = validationErrors;
+        throw err;
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const trimmedName = payload.name.trim();
+      const trimmedEmail = payload.email.trim().toLowerCase();
+      let createdRaw = null;
+
+      if (role === 'student') {
+        createdRaw = {
+          id: `stu-${Date.now()}`,
+          name: trimmedName,
+          email: trimmedEmail,
+          role: 'student',
+          roleLabel: 'Student',
+          department: payload.department.trim(),
+          year: String(payload.year || '1st Year B.E').trim(),
+          graduationYear: String(payload.graduationYear || '').trim(),
+          usn: String(payload.usn || '').trim().toUpperCase(),
+          avatar: '/images/avatar-5.webp',
+          githubUrl: normalizeHttpUrl(payload.githubUrl),
+          linkedinUrl: normalizeHttpUrl(payload.linkedinUrl),
+          portfolioUrl: normalizeHttpUrl(payload.portfolioUrl),
+          resumeUrl: '',
+          resumeName: '',
+          resumeSize: 0,
+          skills: Array.isArray(payload.skills) && payload.skills.length > 0 ? payload.skills : ['Campus Member'],
+          interests: Array.isArray(payload.interests) && payload.interests.length > 0 ? payload.interests : ['Engineering'],
+          lookingForTeam: Boolean(payload.lookingForTeam),
+          preferredTrack: payload.preferredTrack || 'Campus Sustainability',
+          teammateDeadline: '',
+          teammateNote: '',
+          teammateVisibility: 'public',
+          teammateDepartments: [],
+          bio: String(payload.bio || '').trim() || 'Student account provisioned by campus administration.',
+          certificates: [],
+          experiences: [],
+          accountStatus: ACCOUNT_STATUS.ACTIVE,
+          verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
+          verifiedAt: '',
+          verifiedBy: null,
+          verificationReason: '',
+          createdAt: todayIso,
+          updatedAt: todayIso,
+        };
+        setStudents((prev) => [createdRaw, ...prev]);
+      } else if (role === 'alumni') {
+        const jobRole = String(payload.jobRole || '').trim();
+        createdRaw = {
+          id: `alm-${Date.now()}`,
+          name: trimmedName,
+          email: trimmedEmail,
+          role: jobRole,
+          jobRole,
+          company: String(payload.company || '').trim(),
+          location: String(payload.location || '').trim() || 'India',
+          department: payload.department.trim(),
+          graduationYear: Number(payload.graduationYear) || String(payload.graduationYear).trim(),
+          usn: String(payload.usn || '').trim().toUpperCase(),
+          avatar: '/images/avatar-1.webp',
+          githubUrl: normalizeHttpUrl(payload.githubUrl),
+          linkedinUrl: normalizeHttpUrl(payload.linkedinUrl),
+          portfolioUrl: normalizeHttpUrl(payload.portfolioUrl),
+          skills: Array.isArray(payload.skills) && payload.skills.length > 0 ? payload.skills : ['Mentorship'],
+          mentorshipTopics:
+            Array.isArray(payload.mentorshipTopics) && payload.mentorshipTopics.length > 0
+              ? payload.mentorshipTopics
+              : ['Career Guidance'],
+          bio: String(payload.bio || '').trim() || 'Alumni mentor account provisioned by campus administration.',
+          accountStatus: ACCOUNT_STATUS.ACTIVE,
+          verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
+          verificationNote: String(payload.verificationNote || '').trim(),
+          submittedAt: todayIso,
+          verifiedAt: '',
+          verifiedBy: null,
+          verificationReason: '',
+          createdAt: todayIso,
+          updatedAt: todayIso,
+        };
+        setAlumni((prev) => [createdRaw, ...prev]);
+      } else if (role === 'community') {
+        createdRaw = {
+          id: `com-${Date.now()}`,
+          name: trimmedName,
+          email: trimmedEmail,
+          department: String(payload.department || '').trim(),
+          category: String(payload.category || '').trim(),
+          logo: trimmedName.slice(0, 2).toUpperCase(),
+          banner: '/images/project-campus-pulse.webp',
+          membersCount: 1,
+          joined: false,
+          lead: String(payload.lead || '').trim(),
+          location: String(payload.location || '').trim(),
+          meetingSchedule: String(payload.meetingSchedule || '').trim() || 'Weekly Campus Session',
+          tags: Array.isArray(payload.tags) && payload.tags.length > 0 ? payload.tags : ['Campus Club'],
+          organizers: [],
+          upcomingEvents: [],
+          description:
+            String(payload.bio || payload.description || '').trim() ||
+            'Campus community account provisioned by Vistara administration.',
+          accountStatus: ACCOUNT_STATUS.ACTIVE,
+          createdAt: todayIso,
+          updatedAt: todayIso,
+        };
+        setCommunities((prev) => [createdRaw, ...prev]);
+      } else if (role === 'admin') {
+        const salt = generateSaltHex(16);
+        const hash = await hashAdminPassword(payload.password, salt);
+        createdRaw = {
+          id: `adm-${Date.now()}`,
+          name: trimmedName,
+          email: trimmedEmail,
+          role: 'admin',
+          roleLabel: 'Administrator',
+          department: String(payload.adminDepartment || payload.department || 'Campus Administration').trim(),
+          passwordSalt: salt,
+          passwordHash: hash,
+          accountStatus: ACCOUNT_STATUS.ACTIVE,
+          createdAt: todayIso,
+          updatedAt: todayIso,
+        };
+        setAdminAccounts((prev) => [createdRaw, ...(Array.isArray(prev) ? prev : [])]);
+      }
+
+      const normalized = normalizeUserRecord(createdRaw, role);
+      recordAdminActivity({
+        actionType: 'USER_CREATED',
+        targetUser: normalized,
+        details: `Provisioned new ${normalized.roleDisplay} account.`,
+      });
+      return normalized;
+    },
+    [setStudents, setAlumni, setCommunities, setAdminAccounts, recordAdminActivity]
+  );
+
+  const adminUpdateUser = useCallback(
+    async (userId, payload) => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: only signed-in administrators can update users.');
+      }
+      const found = findRawUserLocation(userId);
+      if (!found) {
+        throw new Error('Target user account could not be found.');
+      }
+
+      const prevRole = found.role;
+      const prevRecord = found.record;
+      const nextRole = normalizeRoleKey(payload?.role || prevRole);
+      const isRoleChange = Boolean(nextRole && nextRole !== prevRole);
+
+      if (isRoleChange) {
+        if (userId === currentUserRef.current?.id && nextRole !== 'admin') {
+          throw new Error('You cannot change your own active administrator account role.');
+        }
+        if (prevRole === 'admin') {
+          const guard = checkAdminAccountGuard({
+            targetUser: normalizeUserRecord(prevRecord, 'admin'),
+            currentUser: currentUserRef.current,
+            allUsers: adminUsersRef.current,
+            actionLabel: 'change the role of',
+          });
+          if (!guard.allowed) {
+            throw new Error(guard.reason);
+          }
+        }
+      }
+
+      const requireAdminPassword = isRoleChange && nextRole === 'admin';
+      const validationErrors = validateUserForm(
+        { ...payload, role: nextRole },
+        {
+          mode: 'edit',
+          existingUsers: adminUsersRef.current,
+          excludeUserId: userId,
+          requireAdminPassword,
+        }
+      );
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0];
+        const err = new Error(firstMsg);
+        err.fieldErrors = validationErrors;
+        throw err;
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const trimmedName = payload.name.trim();
+      const trimmedEmail = String(payload.email || '').trim().toLowerCase();
+      let updatedRaw = null;
+
+      if (!isRoleChange) {
+        if (prevRole === 'student') {
+          updatedRaw = {
+            ...prevRecord,
+            name: trimmedName,
+            email: trimmedEmail,
+            department: payload.department.trim(),
+            year: String(payload.year ?? prevRecord.year ?? '').trim(),
+            graduationYear: String(payload.graduationYear ?? prevRecord.graduationYear ?? '').trim(),
+            usn: String(payload.usn ?? prevRecord.usn ?? '').trim().toUpperCase(),
+            bio: payload.bio !== undefined ? String(payload.bio).trim() : prevRecord.bio,
+            skills: Array.isArray(prevRecord.skills) ? prevRecord.skills : [],
+            interests: Array.isArray(prevRecord.interests) ? prevRecord.interests : [],
+            updatedAt: todayIso,
+          };
+          setStudents((prev) => prev.map((r) => (r.id === userId ? updatedRaw : r)));
+        } else if (prevRole === 'alumni') {
+          const jobRole = String(payload.jobRole || prevRecord.jobRole || prevRecord.role || '').trim();
+          updatedRaw = {
+            ...prevRecord,
+            name: trimmedName,
+            email: trimmedEmail,
+            department: payload.department.trim(),
+            graduationYear: Number(payload.graduationYear) || String(payload.graduationYear).trim(),
+            role: jobRole,
+            jobRole,
+            company: String(payload.company || '').trim(),
+            location: String(payload.location || prevRecord.location || '').trim(),
+            bio: payload.bio !== undefined ? String(payload.bio).trim() : prevRecord.bio,
+            skills: Array.isArray(prevRecord.skills) ? prevRecord.skills : [],
+            mentorshipTopics: Array.isArray(prevRecord.mentorshipTopics) ? prevRecord.mentorshipTopics : [],
+            updatedAt: todayIso,
+          };
+          setAlumni((prev) => prev.map((r) => (r.id === userId ? updatedRaw : r)));
+        } else if (prevRole === 'community') {
+          updatedRaw = {
+            ...prevRecord,
+            name: trimmedName,
+            email: trimmedEmail,
+            department: String(payload.department ?? prevRecord.department ?? '').trim(),
+            category: String(payload.category || prevRecord.category || '').trim(),
+            lead: String(payload.lead || prevRecord.lead || '').trim(),
+            location: String(payload.location || prevRecord.location || '').trim(),
+            meetingSchedule: String(payload.meetingSchedule ?? prevRecord.meetingSchedule ?? '').trim(),
+            description:
+              payload.bio !== undefined
+                ? String(payload.bio).trim()
+                : payload.description !== undefined
+                ? String(payload.description).trim()
+                : prevRecord.description,
+            tags: Array.isArray(prevRecord.tags) ? prevRecord.tags : [],
+            organizers: Array.isArray(prevRecord.organizers) ? prevRecord.organizers : [],
+            upcomingEvents: Array.isArray(prevRecord.upcomingEvents) ? prevRecord.upcomingEvents : [],
+            updatedAt: todayIso,
+          };
+          setCommunities((prev) => prev.map((r) => (r.id === userId ? updatedRaw : r)));
+        } else if (prevRole === 'admin') {
+          updatedRaw = {
+            ...prevRecord,
+            name: trimmedName,
+            email: trimmedEmail,
+            department: String(
+              payload.adminDepartment || payload.department || prevRecord.department || 'Campus Administration'
+            ).trim(),
+            updatedAt: todayIso,
+          };
+          setAdminAccounts((prev) =>
+            (Array.isArray(prev) ? prev : []).map((r) => (r.id === userId ? updatedRaw : r))
+          );
+          if (currentUserRef.current?.id === userId) {
+            setCurrentUser(sanitizeAdminSession(updatedRaw));
+          }
+        }
+
+        const normalized = normalizeUserRecord(updatedRaw, prevRole);
+        recordAdminActivity({
+          actionType: 'USER_UPDATED',
+          targetUser: normalized,
+          details: `Updated ${normalized.roleDisplay} profile and account details.`,
+        });
+        return normalized;
+      }
+
+      // Role migration across collections
+      const baseMeta = {
+        id: prevRecord.id,
+        name: trimmedName,
+        email: trimmedEmail,
+        accountStatus: prevRecord.accountStatus || ACCOUNT_STATUS.ACTIVE,
+        suspendedReason: prevRecord.suspendedReason || '',
+        suspendedAt: prevRecord.suspendedAt || '',
+        suspendedBy: prevRecord.suspendedBy || null,
+        createdAt: prevRecord.createdAt || prevRecord.updatedAt || todayIso,
+        updatedAt: todayIso,
+      };
+
+      if (nextRole === 'student') {
+        updatedRaw = {
+          ...baseMeta,
+          role: 'student',
+          roleLabel: 'Student',
+          department: String(payload.department || prevRecord.department || 'Computer Science & Engineering').trim(),
+          year: String(payload.year || '1st Year B.E').trim(),
+          graduationYear: String(payload.graduationYear || '').trim(),
+          usn: String(payload.usn || prevRecord.usn || '').trim().toUpperCase(),
+          avatar: prevRecord.avatar || '/images/avatar-5.webp',
+          githubUrl: prevRecord.githubUrl || '',
+          linkedinUrl: prevRecord.linkedinUrl || '',
+          portfolioUrl: prevRecord.portfolioUrl || '',
+          resumeUrl: prevRecord.resumeUrl || '',
+          resumeName: prevRecord.resumeName || '',
+          resumeSize: Number(prevRecord.resumeSize || 0),
+          skills: Array.isArray(prevRecord.skills) ? prevRecord.skills : ['Campus Member'],
+          interests: Array.isArray(prevRecord.interests) ? prevRecord.interests : [],
+          lookingForTeam: Boolean(prevRecord.lookingForTeam),
+          preferredTrack: prevRecord.preferredTrack || 'Campus Sustainability',
+          teammateDeadline: prevRecord.teammateDeadline || '',
+          teammateNote: prevRecord.teammateNote || '',
+          teammateVisibility: prevRecord.teammateVisibility || 'public',
+          teammateDepartments: Array.isArray(prevRecord.teammateDepartments)
+            ? prevRecord.teammateDepartments
+            : [],
+          bio: String(payload.bio || prevRecord.bio || prevRecord.description || '').trim(),
+          certificates: Array.isArray(prevRecord.certificates) ? prevRecord.certificates : [],
+          experiences: Array.isArray(prevRecord.experiences) ? prevRecord.experiences : [],
+          verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
+          verifiedAt: '',
+          verifiedBy: null,
+          verificationReason: '',
+        };
+      } else if (nextRole === 'alumni') {
+        const jobRole = String(payload.jobRole || 'Alumni Mentor').trim();
+        updatedRaw = {
+          ...baseMeta,
+          role: jobRole,
+          jobRole,
+          company: String(payload.company || 'Alumni Network').trim(),
+          location: String(payload.location || prevRecord.location || 'India').trim(),
+          department: String(payload.department || prevRecord.department || 'Computer Science & Engineering').trim(),
+          graduationYear: Number(payload.graduationYear) || String(payload.graduationYear || '2024').trim(),
+          usn: String(payload.usn || prevRecord.usn || '').trim().toUpperCase(),
+          avatar: prevRecord.avatar || '/images/avatar-1.webp',
+          githubUrl: prevRecord.githubUrl || '',
+          linkedinUrl: prevRecord.linkedinUrl || '',
+          portfolioUrl: prevRecord.portfolioUrl || '',
+          skills: Array.isArray(prevRecord.skills) ? prevRecord.skills : ['Mentorship'],
+          mentorshipTopics: Array.isArray(prevRecord.mentorshipTopics)
+            ? prevRecord.mentorshipTopics
+            : ['Career Guidance'],
+          bio: String(payload.bio || prevRecord.bio || prevRecord.description || '').trim(),
+          verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
+          verificationNote: String(payload.verificationNote || '').trim(),
+          submittedAt: todayIso,
+          verifiedAt: '',
+          verifiedBy: null,
+          verificationReason: '',
+        };
+      } else if (nextRole === 'community') {
+        updatedRaw = {
+          ...baseMeta,
+          department: String(payload.department || prevRecord.department || '').trim(),
+          category: String(payload.category || 'Campus Club').trim(),
+          logo: trimmedName.slice(0, 2).toUpperCase(),
+          banner: prevRecord.banner || '/images/project-campus-pulse.webp',
+          membersCount: typeof prevRecord.membersCount === 'number' ? prevRecord.membersCount : 1,
+          joined: Boolean(prevRecord.joined),
+          lead: String(payload.lead || trimmedName).trim(),
+          location: String(payload.location || 'Main Campus').trim(),
+          meetingSchedule: String(payload.meetingSchedule || 'Weekly Campus Session').trim(),
+          tags: Array.isArray(prevRecord.tags) ? prevRecord.tags : ['Campus Club'],
+          organizers: Array.isArray(prevRecord.organizers) ? prevRecord.organizers : [],
+          upcomingEvents: Array.isArray(prevRecord.upcomingEvents) ? prevRecord.upcomingEvents : [],
+          description: String(payload.bio || prevRecord.bio || prevRecord.description || '').trim(),
+        };
+      } else if (nextRole === 'admin') {
+        const salt = generateSaltHex(16);
+        const hash = await hashAdminPassword(payload.password, salt);
+        updatedRaw = {
+          ...baseMeta,
+          role: 'admin',
+          roleLabel: 'Administrator',
+          department: String(
+            payload.adminDepartment || payload.department || 'Campus Administration'
+          ).trim(),
+          passwordSalt: salt,
+          passwordHash: hash,
+        };
+      }
+
+      if (prevRole === 'student') {
+        setStudents((prev) => prev.filter((r) => r.id !== userId));
+      } else if (prevRole === 'alumni') {
+        setAlumni((prev) => prev.filter((r) => r.id !== userId));
+      } else if (prevRole === 'community') {
+        setCommunities((prev) => prev.filter((r) => r.id !== userId));
+      } else if (prevRole === 'admin') {
+        setAdminAccounts((prev) => (Array.isArray(prev) ? prev : []).filter((r) => r.id !== userId));
+      }
+
+      if (nextRole === 'student') {
+        setStudents((prev) => [updatedRaw, ...prev]);
+      } else if (nextRole === 'alumni') {
+        setAlumni((prev) => [updatedRaw, ...prev]);
+      } else if (nextRole === 'community') {
+        setCommunities((prev) => [updatedRaw, ...prev]);
+      } else if (nextRole === 'admin') {
+        setAdminAccounts((prev) => [updatedRaw, ...(Array.isArray(prev) ? prev : [])]);
+      }
+
+      const normalized = normalizeUserRecord(updatedRaw, nextRole);
+      recordAdminActivity({
+        actionType: 'ROLE_CHANGED',
+        targetUser: normalized,
+        reason: payload.roleChangeReason || '',
+        details: `Changed role from ${prevRole.toUpperCase()} to ${nextRole.toUpperCase()}.`,
+      });
+      return normalized;
+    },
+    [
+      findRawUserLocation,
+      setStudents,
+      setAlumni,
+      setCommunities,
+      setAdminAccounts,
+      setCurrentUser,
+      recordAdminActivity,
+    ]
+  );
+
+  const adminSuspendUser = useCallback(
+    (userId, reason) => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+      const trimmedReason = String(reason || '').trim();
+      if (trimmedReason.length < 5) {
+        throw new Error('Provide a suspension reason (at least 5 characters).');
+      }
+      const found = findRawUserLocation(userId);
+      if (!found) {
+        throw new Error('Target user account could not be found.');
+      }
+
+      const normalizedTarget = normalizeUserRecord(found.record, found.role);
+      const guard = checkAdminAccountGuard({
+        targetUser: normalizedTarget,
+        currentUser: currentUserRef.current,
+        allUsers: adminUsersRef.current,
+        actionLabel: 'suspend',
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason);
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actor = {
+        id: currentUserRef.current.id,
+        name: currentUserRef.current.name,
+        email: currentUserRef.current.email,
+      };
+      const patch = {
+        accountStatus: ACCOUNT_STATUS.SUSPENDED,
+        suspendedReason: trimmedReason,
+        suspendedAt: new Date().toISOString(),
+        suspendedBy: actor,
+        updatedAt: todayIso,
+      };
+
+      if (found.role === 'student') {
+        setStudents((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'alumni') {
+        setAlumni((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'community') {
+        setCommunities((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'admin') {
+        setAdminAccounts((prev) =>
+          (Array.isArray(prev) ? prev : []).map((r) => (r.id === userId ? { ...r, ...patch } : r))
+        );
+      }
+
+      recordAdminActivity({
+        actionType: 'USER_SUSPENDED',
+        targetUser: normalizedTarget,
+        reason: trimmedReason,
+        details: `Suspended ${normalizedTarget.roleDisplay} account.`,
+      });
+    },
+    [
+      findRawUserLocation,
+      setStudents,
+      setAlumni,
+      setCommunities,
+      setAdminAccounts,
+      recordAdminActivity,
+    ]
+  );
+
+  const adminReactivateUser = useCallback(
+    (userId, note = '') => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+      const found = findRawUserLocation(userId);
+      if (!found) {
+        throw new Error('Target user account could not be found.');
+      }
+
+      const normalizedTarget = normalizeUserRecord(found.record, found.role);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const patch = {
+        accountStatus: ACCOUNT_STATUS.ACTIVE,
+        suspendedReason: '',
+        suspendedAt: '',
+        suspendedBy: null,
+        updatedAt: todayIso,
+      };
+
+      if (found.role === 'student') {
+        setStudents((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'alumni') {
+        setAlumni((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'community') {
+        setCommunities((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'admin') {
+        setAdminAccounts((prev) =>
+          (Array.isArray(prev) ? prev : []).map((r) => (r.id === userId ? { ...r, ...patch } : r))
+        );
+      }
+
+      recordAdminActivity({
+        actionType: 'USER_REACTIVATED',
+        targetUser: normalizedTarget,
+        reason: String(note || '').trim(),
+        details: `Reactivated ${normalizedTarget.roleDisplay} account.`,
+      });
+    },
+    [
+      findRawUserLocation,
+      setStudents,
+      setAlumni,
+      setCommunities,
+      setAdminAccounts,
+      recordAdminActivity,
+    ]
+  );
+
+  const adminSoftDeleteUser = useCallback(
+    (userId, reason = '') => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+      const found = findRawUserLocation(userId);
+      if (!found) {
+        throw new Error('Target user account could not be found.');
+      }
+
+      const normalizedTarget = normalizeUserRecord(found.record, found.role);
+      const guard = checkAdminAccountGuard({
+        targetUser: normalizedTarget,
+        currentUser: currentUserRef.current,
+        allUsers: adminUsersRef.current,
+        actionLabel: 'deactivate',
+      });
+      if (!guard.allowed) {
+        throw new Error(guard.reason);
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actor = {
+        id: currentUserRef.current.id,
+        name: currentUserRef.current.name,
+        email: currentUserRef.current.email,
+      };
+      const patch = {
+        deletedAt: new Date().toISOString(),
+        deletedBy: actor,
+        deletionReason: String(reason || '').trim(),
+        updatedAt: todayIso,
+      };
+
+      // Soft-delete preserves historical profile, projects, messages, and community records.
+      if (found.role === 'student') {
+        setStudents((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'alumni') {
+        setAlumni((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'community') {
+        setCommunities((prev) => prev.map((r) => (r.id === userId ? { ...r, ...patch } : r)));
+      } else if (found.role === 'admin') {
+        setAdminAccounts((prev) =>
+          (Array.isArray(prev) ? prev : []).map((r) => (r.id === userId ? { ...r, ...patch } : r))
+        );
+      }
+
+      recordAdminActivity({
+        actionType: 'USER_DEACTIVATED',
+        targetUser: normalizedTarget,
+        reason: String(reason || '').trim(),
+        details: `Soft-deleted/deactivated ${normalizedTarget.roleDisplay} account while preserving historical records.`,
+      });
+    },
+    [
+      findRawUserLocation,
+      setStudents,
+      setAlumni,
+      setCommunities,
+      setAdminAccounts,
+      recordAdminActivity,
+    ]
+  );
+
+  const applyStudentVerificationUpdate = useCallback(
+    (studentIds, nextStatus, reason = '') => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+
+      const idSet = new Set(
+        (Array.isArray(studentIds) ? studentIds : [studentIds]).filter(Boolean)
+      );
+      if (idSet.size === 0) {
+        throw new Error('Select at least one student account.');
+      }
+
+      const rawStudents = studentsRef.current || [];
+      const matchedStudents = rawStudents.filter(
+        (stu) => stu && !stu.deletedAt && idSet.has(stu.id)
+      );
+      if (matchedStudents.length === 0) {
+        throw new Error('No eligible active student records were found for verification.');
+      }
+
+      const isVerifying = nextStatus === VERIFICATION_STATUS.VERIFIED;
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const actor = {
+        id: currentUserRef.current.id,
+        name: currentUserRef.current.name,
+        email: currentUserRef.current.email,
+      };
+      const trimmedReason = String(reason || '').trim();
+
+      const patch = isVerifying
+        ? {
+            verificationStatus: VERIFICATION_STATUS.VERIFIED,
+            verifiedAt: nowIso,
+            verifiedBy: actor,
+            verificationReason: trimmedReason,
+            updatedAt: todayIso,
+          }
+        : {
+            verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
+            verifiedAt: '',
+            verifiedBy: null,
+            verificationReason: trimmedReason,
+            updatedAt: todayIso,
+          };
+
+      const matchedIdSet = new Set(matchedStudents.map((s) => s.id));
+      setStudents((prev) =>
+        (prev || []).map((stu) => (matchedIdSet.has(stu.id) ? { ...stu, ...patch } : stu))
+      );
+
+      if (matchedStudents.length === 1) {
+        const target = normalizeUserRecord(matchedStudents[0], 'student');
+        recordAdminActivity({
+          actionType: isVerifying ? 'STUDENT_VERIFIED' : 'STUDENT_UNVERIFIED',
+          targetUser: target,
+          reason: trimmedReason,
+          details: isVerifying
+            ? `Marked student account as VERIFIED.`
+            : `Marked student account as UNVERIFIED.`,
+        });
+      } else {
+        const namesPreview = matchedStudents
+          .slice(0, 3)
+          .map((s) => s.name)
+          .join(', ');
+        const suffix =
+          matchedStudents.length > 3 ? ` +${matchedStudents.length - 3} more` : '';
+        recordAdminActivity({
+          actionType: isVerifying ? 'BULK_STUDENT_VERIFIED' : 'BULK_STUDENT_UNVERIFIED',
+          targetUser: {
+            id: Array.from(matchedIdSet).join(','),
+            name: `${matchedStudents.length} Students (${namesPreview}${suffix})`,
+            email: '',
+            roleDisplay: 'STUDENT',
+          },
+          reason: trimmedReason,
+          details: isVerifying
+            ? `Bulk verified ${matchedStudents.length} student accounts.`
+            : `Bulk marked ${matchedStudents.length} student accounts as UNVERIFIED.`,
+        });
+      }
+
+      return matchedStudents.length;
+    },
+    [setStudents, recordAdminActivity]
+  );
+
+  const adminVerifyStudent = useCallback(
+    (studentId, reason = '') =>
+      applyStudentVerificationUpdate([studentId], VERIFICATION_STATUS.VERIFIED, reason),
+    [applyStudentVerificationUpdate]
+  );
+
+  const adminUnverifyStudent = useCallback(
+    (studentId, reason = '') =>
+      applyStudentVerificationUpdate([studentId], VERIFICATION_STATUS.UNVERIFIED, reason),
+    [applyStudentVerificationUpdate]
+  );
+
+  const adminBulkUpdateStudentVerification = useCallback(
+    (studentIds, targetStatus, reason = '') =>
+      applyStudentVerificationUpdate(studentIds, targetStatus, reason),
+    [applyStudentVerificationUpdate]
+  );
+
+  const applyAlumniVerificationDecision = useCallback(
+    (alumniId, nextStatus, reason = '') => {
+      if (currentUserRef.current?.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+
+      const rawAlumni = alumniRef.current || [];
+      const targetRecord = rawAlumni.find((a) => a && !a.deletedAt && a.id === alumniId);
+      if (!targetRecord) {
+        throw new Error('Target alumni application could not be found.');
+      }
+
+      const isApproved = nextStatus === ALUMNI_VERIFICATION_STATUS.APPROVED;
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const actor = {
+        id: currentUserRef.current.id,
+        name: currentUserRef.current.name,
+        email: currentUserRef.current.email,
+      };
+      const trimmedReason = String(reason || '').trim();
+
+      const patch = isApproved
+        ? {
+            verificationStatus: ALUMNI_VERIFICATION_STATUS.APPROVED,
+            verifiedAt: nowIso,
+            verifiedBy: actor,
+            verificationReason: trimmedReason,
+            updatedAt: todayIso,
+          }
+        : {
+            verificationStatus: ALUMNI_VERIFICATION_STATUS.REJECTED,
+            verifiedAt: nowIso,
+            verifiedBy: actor,
+            verificationReason: trimmedReason,
+            updatedAt: todayIso,
+          };
+
+      const updatedRecord = { ...targetRecord, ...patch };
+      setAlumni((prev) =>
+        (prev || []).map((item) => (item.id === alumniId ? updatedRecord : item))
+      );
+
+      if (currentUserRef.current?.id === alumniId) {
+        setCurrentUser((prev) => (prev ? { ...prev, ...patch } : prev));
+      }
+
+      const normalized = normalizeUserRecord(updatedRecord, 'alumni');
+      recordAdminActivity({
+        actionType: isApproved ? 'ALUMNI_APPROVED' : 'ALUMNI_REJECTED',
+        targetUser: normalized,
+        reason: trimmedReason,
+        details: isApproved
+          ? `Approved alumni verification application.`
+          : `Rejected alumni verification application.`,
+      });
+
+      return normalized;
+    },
+    [setAlumni, setCurrentUser, recordAdminActivity]
+  );
+
+  const adminApproveAlumni = useCallback(
+    (alumniId, reason = '') =>
+      applyAlumniVerificationDecision(alumniId, ALUMNI_VERIFICATION_STATUS.APPROVED, reason),
+    [applyAlumniVerificationDecision]
+  );
+
+  const adminRejectAlumni = useCallback(
+    (alumniId, reason = '') =>
+      applyAlumniVerificationDecision(alumniId, ALUMNI_VERIFICATION_STATUS.REJECTED, reason),
+    [applyAlumniVerificationDecision]
+  );
+
+  const safeCommunityRequests = useMemo(
+    () => (communityRequests || []).map(sanitizeCommunityRequest).filter(Boolean),
+    [communityRequests]
+  );
+
+  const submitCommunityRequest = useCallback(
+    async (formData) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'student') {
+        throw new Error('Only signed-in student accounts can submit community creation requests.');
+      }
+
+      const persistedStudent =
+        (studentsRef.current || []).find((s) => s.id === actor.id && !s.deletedAt) || actor;
+
+      const validationErrors = validateCommunityRequestForm(formData, {
+        requesterEmail: persistedStudent.email || actor.email,
+        existingUsers: adminUsersRef.current,
+        existingRequests: communityRequestsRef.current,
+      });
+
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0];
+        const err = new Error(firstMsg);
+        err.fieldErrors = validationErrors;
+        throw err;
+      }
+
+      const normalizedCommunityEmail = String(formData.communityEmail || '').trim().toLowerCase();
+      const requestId = `creq-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+
+      // Hash community password immediately via Web Crypto PBKDF2-SHA256; never store plaintext password.
+      const salt = generateSaltHex(16);
+      const hash = await hashAdminPassword(formData.password, salt);
+
+      setCommunityCredentials((prev) => ({
+        ...(prev && typeof prev === 'object' ? prev : {}),
+        [requestId]: {
+          requestId,
+          communityId: '',
+          email: normalizedCommunityEmail,
+          passwordSalt: salt,
+          passwordHash: hash,
+          active: false,
+          createdAt: nowIso,
+        },
+      }));
+
+      const newRequest = {
+        id: requestId,
+        communityName: String(formData.communityName || '').trim(),
+        description: String(formData.description || '').trim(),
+        category: String(formData.category || '').trim(),
+        purpose: String(formData.purpose || '').trim(),
+        proposedActivities: String(formData.proposedActivities || '').trim(),
+        logo: String(formData.logo || '').trim(),
+        location: String(formData.location || '').trim() || 'Main Campus',
+        meetingSchedule:
+          String(formData.meetingSchedule || '').trim() || 'Weekly Campus Session',
+        communityEmail: normalizedCommunityEmail,
+        requesterUserId: persistedStudent.id,
+        requesterName: persistedStudent.name,
+        requesterEmail: persistedStudent.email,
+        requesterUsn: String(persistedStudent.usn || '').trim(),
+        requesterDepartment: String(persistedStudent.department || '').trim(),
+        requesterYear: String(
+          persistedStudent.year || persistedStudent.graduationYear || ''
+        ).trim(),
+        status: COMMUNITY_REQUEST_STATUS.PENDING,
+        submittedAt: nowIso,
+        reviewedAt: '',
+        reviewedBy: null,
+        rejectionReason: '',
+        approvedCommunityId: '',
+      };
+
+      setCommunityRequests((prev) => [newRequest, ...(Array.isArray(prev) ? prev : [])]);
+      return sanitizeCommunityRequest(newRequest);
+    },
+    [setCommunityRequests, setCommunityCredentials]
+  );
+
+  const adminApproveCommunityRequest = useCallback(
+    (requestId) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+
+      const rawList = Array.isArray(communityRequestsRef.current)
+        ? communityRequestsRef.current
+        : [];
+      const targetReq = rawList.find((r) => r && r.id === requestId);
+      if (!targetReq) {
+        throw new Error('Community request record could not be found.');
+      }
+
+      if (
+        targetReq.requesterUserId === actor.id ||
+        (actor.email &&
+          targetReq.requesterEmail &&
+          actor.email.toLowerCase() === targetReq.requesterEmail.toLowerCase())
+      ) {
+        throw new Error('Self-approval is prohibited: you cannot approve your own community request.');
+      }
+
+      if (targetReq.status !== COMMUNITY_REQUEST_STATUS.PENDING || targetReq.approvedCommunityId) {
+        throw new Error(
+          `Request has already been processed (${targetReq.status}) and cannot be approved twice.`
+        );
+      }
+
+      const normalizedCommunityEmail = String(targetReq.communityEmail || '')
+        .trim()
+        .toLowerCase();
+      const duplicateCommunity = (communitiesRef.current || []).find(
+        (c) =>
+          !c?.deletedAt &&
+          (c.requestId === requestId ||
+            (c.email && String(c.email).trim().toLowerCase() === normalizedCommunityEmail))
+      );
+      if (duplicateCommunity) {
+        throw new Error(
+          `A community with email "${normalizedCommunityEmail}" or matching request already exists.`
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const newCommunityId = `com-${Date.now()}`;
+      const initials =
+        targetReq.communityName
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w) => w[0]?.toUpperCase() || '')
+          .join('') || targetReq.communityName.slice(0, 2).toUpperCase();
+
+      const approvedCommunity = {
+        id: newCommunityId,
+        requestId: targetReq.id,
+        name: targetReq.communityName,
+        email: normalizedCommunityEmail,
+        department: targetReq.requesterDepartment || '',
+        category: targetReq.category || 'Technical',
+        purpose: targetReq.purpose || '',
+        proposedActivities: targetReq.proposedActivities || '',
+        logo: targetReq.logo || initials,
+        banner: '/images/project-campus-pulse.webp',
+        membersCount: 1,
+        joined: false,
+        lead: targetReq.requesterName,
+        initialManagerId: targetReq.requesterUserId,
+        managerIds: [targetReq.requesterUserId],
+        managers: [
+          {
+            userId: targetReq.requesterUserId,
+            name: targetReq.requesterName,
+            email: targetReq.requesterEmail,
+            usn: targetReq.requesterUsn || '',
+            roleLabel: 'Initial Community Manager',
+            assignedAt: nowIso,
+          },
+        ],
+        location: targetReq.location || 'Main Campus',
+        meetingSchedule: targetReq.meetingSchedule || 'Weekly Campus Session',
+        tags: [targetReq.category || 'Technical', 'Student-Led'],
+        organizers: [
+          {
+            id: targetReq.requesterUserId,
+            name: targetReq.requesterName,
+            role: `Initial Community Manager · ${
+              targetReq.requesterDepartment || 'Student'
+            }`,
+            kind: 'student',
+          },
+        ],
+        upcomingEvents: [],
+        description: targetReq.description,
+        accountStatus: ACCOUNT_STATUS.ACTIVE,
+        createdAt: todayIso,
+        updatedAt: todayIso,
+      };
+
+      setCommunities((prev) => [approvedCommunity, ...(Array.isArray(prev) ? prev : [])]);
+
+      setCommunityCredentials((prev) => {
+        const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
+        if (safePrev[requestId]) {
+          safePrev[requestId] = {
+            ...safePrev[requestId],
+            communityId: newCommunityId,
+            active: true,
+            activatedAt: nowIso,
+          };
+        }
+        return safePrev;
+      });
+
+      const reviewer = {
+        id: actor.id,
+        name: actor.name,
+        email: actor.email,
+      };
+      setCommunityRequests((prev) =>
+        (Array.isArray(prev) ? prev : []).map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: COMMUNITY_REQUEST_STATUS.APPROVED,
+                reviewedAt: nowIso,
+                reviewedBy: reviewer,
+                approvedCommunityId: newCommunityId,
+                rejectionReason: '',
+              }
+            : r
+        )
+      );
+
+      appendNotifications(targetReq.requesterUserId, {
+        type: 'announcement',
+        communityId: newCommunityId,
+        title: `Community approved: ${targetReq.communityName}`,
+        description: `Your community request for ${targetReq.communityName} was approved. You have been assigned as Initial Community Manager, and the dedicated community account (${normalizedCommunityEmail}) is now active.`,
+        targetUrl: `/communities/${newCommunityId}`,
+      });
+
+      recordAdminActivity({
+        actionType: 'COMMUNITY_REQUEST_APPROVED',
+        targetUser: {
+          id: newCommunityId,
+          name: targetReq.communityName,
+          email: normalizedCommunityEmail,
+          roleDisplay: 'COMMUNITY',
+        },
+        details: `Approved community request from ${targetReq.requesterName} and assigned initial community manager permissions.`,
+      });
+
+      return approvedCommunity;
+    },
+    [
+      setCommunities,
+      setCommunityCredentials,
+      setCommunityRequests,
+      appendNotifications,
+      recordAdminActivity,
+    ]
+  );
+
+  const adminRejectCommunityRequest = useCallback(
+    (requestId, rejectionReason) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'admin') {
+        throw new Error('Unauthorized: administrator authentication required.');
+      }
+
+      const trimmedReason = String(rejectionReason || '').trim();
+      if (trimmedReason.length < 5) {
+        throw new Error('Provide a rejection reason (at least 5 characters).');
+      }
+
+      const rawList = Array.isArray(communityRequestsRef.current)
+        ? communityRequestsRef.current
+        : [];
+      const targetReq = rawList.find((r) => r && r.id === requestId);
+      if (!targetReq) {
+        throw new Error('Community request record could not be found.');
+      }
+
+      if (
+        targetReq.requesterUserId === actor.id ||
+        (actor.email &&
+          targetReq.requesterEmail &&
+          actor.email.toLowerCase() === targetReq.requesterEmail.toLowerCase())
+      ) {
+        throw new Error('You cannot review your own community creation request.');
+      }
+
+      if (targetReq.status !== COMMUNITY_REQUEST_STATUS.PENDING) {
+        throw new Error(
+          `Request has already been processed (${targetReq.status}).`
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const reviewer = {
+        id: actor.id,
+        name: actor.name,
+        email: actor.email,
+      };
+
+      setCommunityRequests((prev) =>
+        (Array.isArray(prev) ? prev : []).map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: COMMUNITY_REQUEST_STATUS.REJECTED,
+                reviewedAt: nowIso,
+                reviewedBy: reviewer,
+                rejectionReason: trimmedReason,
+              }
+            : r
+        )
+      );
+
+      appendNotifications(targetReq.requesterUserId, {
+        type: 'announcement',
+        title: `Community request rejected: ${targetReq.communityName}`,
+        description: `Your community request was rejected. Reason: ${trimmedReason}`,
+        targetUrl: '/communities',
+      });
+
+      recordAdminActivity({
+        actionType: 'COMMUNITY_REQUEST_REJECTED',
+        targetUser: {
+          id: targetReq.id,
+          name: targetReq.communityName,
+          email: '',
+          roleDisplay: 'COMMUNITY_REQUEST',
+        },
+        reason: trimmedReason,
+        details: `Rejected community creation request submitted by ${targetReq.requesterName}.`,
+      });
+    },
+    [setCommunityRequests, appendNotifications, recordAdminActivity]
+  );
+
+  const updateManagedCommunityProfile = useCallback(
+    (communityId, updates) => {
+      const actor = currentUserRef.current;
+      const target = (communitiesRef.current || []).find(
+        (c) => c && c.id === communityId && !c.deletedAt
+      );
+      if (!target || !canManageCommunity(target, actor)) {
+        throw new Error('Unauthorized: you do not have permission to manage this community.');
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const nextPatch = {
+        name: updates.name !== undefined ? String(updates.name).trim() : target.name,
+        category: updates.category !== undefined ? String(updates.category).trim() : target.category,
+        location: updates.location !== undefined ? String(updates.location).trim() : target.location,
+        meetingSchedule:
+          updates.meetingSchedule !== undefined
+            ? String(updates.meetingSchedule).trim()
+            : target.meetingSchedule,
+        description:
+          updates.bio !== undefined
+            ? String(updates.bio).trim()
+            : updates.description !== undefined
+            ? String(updates.description).trim()
+            : target.description,
+        updatedAt: todayIso,
+      };
+
+      setCommunities((prev) =>
+        (prev || []).map((c) => (c.id === communityId ? { ...c, ...nextPatch } : c))
+      );
+
+      if (actor.role === 'community' && actor.id === communityId) {
+        setCurrentUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...nextPatch,
+                bio: nextPatch.description,
+                yearOrBatch: nextPatch.category || prev.yearOrBatch,
+              }
+            : prev
+        );
+      }
+
+      return { ...target, ...nextPatch };
+    },
+    [setCommunities, setCurrentUser]
+  );
+
+  const updateAlumniPost = useCallback(
+    (postId, updates) => {
+      const actor = currentUserRef.current;
+      const target = (alumniPostsRef.current || []).find((p) => p.id === postId);
+      if (!target) {
+        throw new Error('Alumni post not found.');
+      }
+      if (
+        !canUserEditPost(
+          { ...target, postType: FEED_POST_TYPES.ALUMNI_POST },
+          actor,
+          communitiesRef.current
+        )
+      ) {
+        throw new Error('Unauthorized: you can only edit your own alumni posts.');
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const nextTags = Array.isArray(updates.tags)
+        ? Array.from(new Set(updates.tags.map((t) => String(t).trim()).filter(Boolean)))
+        : target.tags || [];
+      const hasPinChange = typeof updates.isPinned === 'boolean';
+      const nextIsPinned = hasPinChange ? updates.isPinned : Boolean(target.isPinned);
+
+      const updatedPost = {
+        ...target,
+        postType: FEED_POST_TYPES.ALUMNI_POST,
+        title: updates.title !== undefined ? String(updates.title).trim() : target.title,
+        content: updates.content !== undefined ? String(updates.content).trim() : target.content,
+        category: updates.category !== undefined ? updates.category || 'Mentorship' : target.category,
+        tags: nextTags,
+        linkUrl: updates.linkUrl !== undefined ? String(updates.linkUrl).trim() : target.linkUrl || '',
+        schedule: updates.schedule !== undefined ? String(updates.schedule).trim() : target.schedule || '',
+        photoUrl: updates.photoUrl !== undefined ? String(updates.photoUrl).trim() : target.photoUrl || '',
+        videoUrl: updates.videoUrl !== undefined ? String(updates.videoUrl).trim() : target.videoUrl || '',
+        fileAttachment:
+          updates.fileAttachment !== undefined ? updates.fileAttachment : target.fileAttachment || null,
+        isPinned: nextIsPinned,
+        pinnedBy: nextIsPinned ? target.pinnedBy || actor.name : '',
+        pinnedAt: nextIsPinned ? target.pinnedAt || nowIso : '',
+        updatedAt: todayIso,
+      };
+
+      setAlumniPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
+      return updatedPost;
+    },
+    [setAlumniPosts]
+  );
+
+  const deleteAlumniPost = useCallback(
+    (postId, reason = '') => {
+      const actor = currentUserRef.current;
+      const target = (alumniPostsRef.current || []).find((p) => p.id === postId);
+      if (!target) {
+        throw new Error('Alumni post not found.');
+      }
+      if (
+        !canUserDeletePost(
+          { ...target, postType: FEED_POST_TYPES.ALUMNI_POST },
+          actor,
+          communitiesRef.current
+        )
+      ) {
+        throw new Error('Unauthorized: you cannot delete this alumni post.');
+      }
+
+      setAlumniPosts((prev) => prev.filter((p) => p.id !== postId));
+      if (actor.role === 'admin') {
+        recordAdminActivity({
+          actionType: 'MODERATION_POST_DELETED',
+          targetUser: {
+            id: target.authorId || target.id,
+            name: target.author || 'Alumni Author',
+            email: '',
+            roleDisplay: 'ALUMNI_POST',
+          },
+          reason: String(reason || '').trim(),
+          details: `Removed alumni post "${target.title}".`,
+        });
+      }
+      return true;
+    },
+    [setAlumniPosts, recordAdminActivity]
+  );
+
+  const updateCommunityUpdate = useCallback(
+    (updateId, updates) => {
+      const actor = currentUserRef.current;
+      const target = (communityUpdatesRef.current || []).find((u) => u.id === updateId);
+      if (!target) {
+        throw new Error('Community post not found.');
+      }
+      if (
+        !canUserEditPost(
+          { ...target, postType: FEED_POST_TYPES.COMMUNITY_POST },
+          actor,
+          communitiesRef.current
+        )
+      ) {
+        throw new Error('Unauthorized: you can only edit posts belonging to your managed community.');
+      }
+
+      const targetCommunity = (communitiesRef.current || []).find(
+        (c) => c.id === target.communityId
+      );
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const hasPinChange = typeof updates.isPinned === 'boolean';
+      const nextIsPinned = hasPinChange ? updates.isPinned : Boolean(target.isPinned);
+
+      const updatedItem = {
+        ...target,
+        postType: FEED_POST_TYPES.COMMUNITY_POST,
+        communityName: targetCommunity?.name || target.communityName,
+        author: targetCommunity?.name || target.communityName || target.author,
+        authorRole: `${targetCommunity?.category || target.category || 'Campus'} Community`,
+        title: updates.title !== undefined ? String(updates.title).trim() : target.title,
+        content: updates.content !== undefined ? String(updates.content).trim() : target.content,
+        category: updates.category !== undefined ? String(updates.category).trim() : target.category,
+        schedule: updates.schedule !== undefined ? String(updates.schedule).trim() : target.schedule || '',
+        linkUrl: updates.linkUrl !== undefined ? String(updates.linkUrl).trim() : target.linkUrl || '',
+        photoUrl: updates.photoUrl !== undefined ? String(updates.photoUrl).trim() : target.photoUrl || '',
+        videoUrl: updates.videoUrl !== undefined ? String(updates.videoUrl).trim() : target.videoUrl || '',
+        fileAttachment:
+          updates.fileAttachment !== undefined ? updates.fileAttachment : target.fileAttachment || null,
+        isPinned: nextIsPinned,
+        pinnedBy: nextIsPinned ? target.pinnedBy || actor.name : '',
+        pinnedAt: nextIsPinned ? target.pinnedAt || nowIso : '',
+        updatedAt: todayIso,
+      };
+
+      setCommunityUpdates((prev) => prev.map((u) => (u.id === updateId ? updatedItem : u)));
+      return updatedItem;
+    },
+    [setCommunityUpdates]
+  );
+
+  const deleteCommunityUpdate = useCallback(
+    (updateId, reason = '') => {
+      const actor = currentUserRef.current;
+      const target = (communityUpdatesRef.current || []).find((u) => u.id === updateId);
+      if (!target) {
+        throw new Error('Community post not found.');
+      }
+      if (
+        !canUserDeletePost(
+          { ...target, postType: FEED_POST_TYPES.COMMUNITY_POST },
+          actor,
+          communitiesRef.current
+        )
+      ) {
+        throw new Error('Unauthorized: you cannot delete this community post.');
+      }
+
+      setCommunityUpdates((prev) => prev.filter((u) => u.id !== updateId));
+      if (actor.role === 'admin') {
+        recordAdminActivity({
+          actionType: 'MODERATION_POST_DELETED',
+          targetUser: {
+            id: target.communityId || target.id,
+            name: target.communityName || target.author || 'Community',
+            email: '',
+            roleDisplay: 'COMMUNITY_POST',
+          },
+          reason: String(reason || '').trim(),
+          details: `Removed community post "${target.title}".`,
+        });
+      }
+      return true;
+    },
+    [setCommunityUpdates, recordAdminActivity]
+  );
+
+  const adminCreateOfficialAnnouncement = useCallback(
+    (payload) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'admin') {
+        throw new Error('Unauthorized: only signed-in administrators can publish official announcements.');
+      }
+
+      const validationErrors = validateOfficialAnnouncementForm(payload);
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0];
+        const err = new Error(firstMsg);
+        err.fieldErrors = validationErrors;
+        throw err;
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const targetAudience = normalizeTargetAudience(payload.targetAudience);
+      const targetBranches = normalizeTargetBranches(payload.targetBranches);
+      const isPinned = Boolean(payload.isPinned);
+
+      const newAnnouncement = {
+        id: `oann-${Date.now()}`,
+        postType: FEED_POST_TYPES.ADMIN_ANNOUNCEMENT,
+        authorId: actor.id,
+        authorName: actor.name || 'Vistara Administration',
+        authorRole: 'Official Administration',
+        title: String(payload.title).trim(),
+        content: String(payload.content).trim(),
+        schedule: payload.schedule ? String(payload.schedule).trim() : '',
+        linkUrl: payload.linkUrl ? String(payload.linkUrl).trim() : '',
+        photoUrl: payload.photoUrl ? String(payload.photoUrl).trim() : '',
+        videoUrl: payload.videoUrl ? String(payload.videoUrl).trim() : '',
+        fileAttachment: payload.fileAttachment || null,
+        targetAudience,
+        targetBranches,
+        isPinned,
+        pinnedBy: isPinned ? actor.name || 'Administrator' : '',
+        pinnedAt: isPinned ? nowIso : '',
+        status: 'PUBLISHED',
+        createdAt: todayIso,
+        createdTimestamp: nowIso,
+        updatedAt: todayIso,
+      };
+
+      setOfficialAnnouncements((prev) => [newAnnouncement, ...(Array.isArray(prev) ? prev : [])]);
+
+      const recipientIds = resolveAnnouncementNotificationRecipients({
+        targetAudience,
+        targetBranches,
+        students: studentsRef.current || [],
+        alumni: alumniRef.current || [],
+      });
+
+      if (recipientIds.length > 0) {
+        appendNotifications(recipientIds, {
+          type: 'announcement',
+          title: `Official Announcement: ${newAnnouncement.title}`,
+          description: newAnnouncement.content,
+          actorName: actor.name || 'Vistara Administration',
+          actorRole: 'Campus Administration',
+          targetUrl: '/',
+        });
+      }
+
+      recordAdminActivity({
+        actionType: 'OFFICIAL_ANNOUNCEMENT_PUBLISHED',
+        targetUser: {
+          id: newAnnouncement.id,
+          name: newAnnouncement.title,
+          email: '',
+          roleDisplay: 'ADMIN_ANNOUNCEMENT',
+        },
+        details: `Published official announcement (${formatAnnouncementAudienceSummary(
+          targetAudience,
+          targetBranches
+        )}). Notified ${recipientIds.length} recipient(s).`,
+      });
+
+      return newAnnouncement;
+    },
+    [setOfficialAnnouncements, appendNotifications, recordAdminActivity]
+  );
+
+  const adminUpdateOfficialAnnouncement = useCallback(
+    (announcementId, payload) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'admin') {
+        throw new Error('Unauthorized: only signed-in administrators can update official announcements.');
+      }
+
+      const target = (officialAnnouncementsRef.current || []).find((a) => a.id === announcementId);
+      if (!target) {
+        throw new Error('Official announcement not found.');
+      }
+
+      const validationErrors = validateOfficialAnnouncementForm(payload);
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0];
+        const err = new Error(firstMsg);
+        err.fieldErrors = validationErrors;
+        throw err;
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const targetAudience = normalizeTargetAudience(payload.targetAudience);
+      const targetBranches = normalizeTargetBranches(payload.targetBranches);
+      const isPinned = Boolean(payload.isPinned);
+
+      const updatedAnnouncement = {
+        ...target,
+        postType: FEED_POST_TYPES.ADMIN_ANNOUNCEMENT,
+        title: String(payload.title).trim(),
+        content: String(payload.content).trim(),
+        schedule: payload.schedule !== undefined ? String(payload.schedule).trim() : target.schedule || '',
+        linkUrl: payload.linkUrl !== undefined ? String(payload.linkUrl).trim() : target.linkUrl || '',
+        photoUrl: payload.photoUrl !== undefined ? String(payload.photoUrl).trim() : target.photoUrl || '',
+        videoUrl: payload.videoUrl !== undefined ? String(payload.videoUrl).trim() : target.videoUrl || '',
+        fileAttachment:
+          payload.fileAttachment !== undefined ? payload.fileAttachment : target.fileAttachment || null,
+        targetAudience,
+        targetBranches,
+        isPinned,
+        pinnedBy: isPinned ? target.pinnedBy || actor.name || 'Administrator' : '',
+        pinnedAt: isPinned ? target.pinnedAt || nowIso : '',
+        updatedAt: todayIso,
+      };
+
+      setOfficialAnnouncements((prev) =>
+        (Array.isArray(prev) ? prev : []).map((a) =>
+          a.id === announcementId ? updatedAnnouncement : a
+        )
+      );
+
+      recordAdminActivity({
+        actionType: 'OFFICIAL_ANNOUNCEMENT_UPDATED',
+        targetUser: {
+          id: updatedAnnouncement.id,
+          name: updatedAnnouncement.title,
+          email: '',
+          roleDisplay: 'ADMIN_ANNOUNCEMENT',
+        },
+        details: `Updated official announcement (${formatAnnouncementAudienceSummary(
+          targetAudience,
+          targetBranches
+        )}).`,
+      });
+
+      return updatedAnnouncement;
+    },
+    [setOfficialAnnouncements, recordAdminActivity]
+  );
+
+  const adminDeleteOfficialAnnouncement = useCallback(
+    (announcementId) => {
+      const actor = currentUserRef.current;
+      if (!actor || actor.role !== 'admin') {
+        throw new Error('Unauthorized: only signed-in administrators can delete official announcements.');
+      }
+
+      const target = (officialAnnouncementsRef.current || []).find((a) => a.id === announcementId);
+      if (!target) {
+        throw new Error('Official announcement not found.');
+      }
+
+      setOfficialAnnouncements((prev) =>
+        (Array.isArray(prev) ? prev : []).filter((a) => a.id !== announcementId)
+      );
+
+      recordAdminActivity({
+        actionType: 'OFFICIAL_ANNOUNCEMENT_DELETED',
+        targetUser: {
+          id: target.id,
+          name: target.title,
+          email: '',
+          roleDisplay: 'ADMIN_ANNOUNCEMENT',
+        },
+        details: `Deleted official announcement "${target.title}".`,
+      });
+
+      return true;
+    },
+    [setOfficialAnnouncements, recordAdminActivity]
+  );
+
+  const togglePinFeedPost = useCallback(
+    ({ postType, postId }) => {
+      const actor = currentUserRef.current;
+      const nowIso = new Date().toISOString();
+
+      if (postType === FEED_POST_TYPES.ADMIN_ANNOUNCEMENT) {
+        const target = (officialAnnouncementsRef.current || []).find((a) => a.id === postId);
+        if (!target) throw new Error('Official announcement not found.');
+        if (!canUserPinPost({ ...target, postType }, actor, communitiesRef.current)) {
+          throw new Error('Unauthorized: you cannot pin or unpin this announcement.');
+        }
+        const nextPinned = !target.isPinned;
+        const updated = {
+          ...target,
+          isPinned: nextPinned,
+          pinnedBy: nextPinned ? actor.name || 'Administrator' : '',
+          pinnedAt: nextPinned ? nowIso : '',
+        };
+        setOfficialAnnouncements((prev) =>
+          (Array.isArray(prev) ? prev : []).map((a) => (a.id === postId ? updated : a))
+        );
+        if (actor.role === 'admin') {
+          recordAdminActivity({
+            actionType: nextPinned ? 'FEED_POST_PINNED' : 'FEED_POST_UNPINNED',
+            targetUser: {
+              id: target.id,
+              name: target.title,
+              email: '',
+              roleDisplay: 'ADMIN_ANNOUNCEMENT',
+            },
+            details: `${nextPinned ? 'Pinned' : 'Unpinned'} official announcement "${target.title}".`,
+          });
+        }
+        return updated;
+      }
+
+      if (postType === FEED_POST_TYPES.ALUMNI_POST) {
+        const target = (alumniPostsRef.current || []).find((p) => p.id === postId);
+        if (!target) throw new Error('Alumni post not found.');
+        if (!canUserPinPost({ ...target, postType }, actor, communitiesRef.current)) {
+          throw new Error('Unauthorized: you can only pin your own alumni posts or manage as Admin.');
+        }
+        const nextPinned = !target.isPinned;
+        // Preserve original authorId, author, authorRole, authorAvatar completely intact
+        const updated = {
+          ...target,
+          postType: FEED_POST_TYPES.ALUMNI_POST,
+          isPinned: nextPinned,
+          pinnedBy: nextPinned ? actor.name : '',
+          pinnedAt: nextPinned ? nowIso : '',
+        };
+        setAlumniPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+        if (actor.role === 'admin') {
+          recordAdminActivity({
+            actionType: nextPinned ? 'FEED_POST_PINNED' : 'FEED_POST_UNPINNED',
+            targetUser: {
+              id: target.authorId || target.id,
+              name: target.author || target.title,
+              email: '',
+              roleDisplay: 'ALUMNI_POST',
+            },
+            details: `${nextPinned ? 'Pinned' : 'Unpinned'} alumni post "${target.title}" (author ${target.author} preserved).`,
+          });
+        }
+        return updated;
+      }
+
+      if (postType === FEED_POST_TYPES.COMMUNITY_POST) {
+        const target = (communityUpdatesRef.current || []).find((u) => u.id === postId);
+        if (!target) throw new Error('Community post not found.');
+        if (!canUserPinPost({ ...target, postType }, actor, communitiesRef.current)) {
+          throw new Error('Unauthorized: you cannot pin or unpin this community post.');
+        }
+        const nextPinned = !target.isPinned;
+        // Preserve original communityId, communityName, author identity completely intact
+        const updated = {
+          ...target,
+          postType: FEED_POST_TYPES.COMMUNITY_POST,
+          isPinned: nextPinned,
+          pinnedBy: nextPinned ? actor.name : '',
+          pinnedAt: nextPinned ? nowIso : '',
+        };
+        setCommunityUpdates((prev) => prev.map((u) => (u.id === postId ? updated : u)));
+        if (actor.role === 'admin') {
+          recordAdminActivity({
+            actionType: nextPinned ? 'FEED_POST_PINNED' : 'FEED_POST_UNPINNED',
+            targetUser: {
+              id: target.communityId || target.id,
+              name: target.communityName || target.author,
+              email: '',
+              roleDisplay: 'COMMUNITY_POST',
+            },
+            details: `${nextPinned ? 'Pinned' : 'Unpinned'} community post "${target.title}" (${target.communityName || target.author} preserved).`,
+          });
+        }
+        return updated;
+      }
+
+      throw new Error('Unsupported post type for pinning.');
+    },
+    [setOfficialAnnouncements, setAlumniPosts, setCommunityUpdates, recordAdminActivity]
+  );
+
+  const hasConfiguredAdmin =
+    Array.isArray(adminAccounts) && adminAccounts.some((acc) => !acc?.deletedAt);
+
+  const visibleOfficialAnnouncements = useMemo(
+    () => getVisibleOfficialAnnouncementsForUser(officialAnnouncements, currentUser),
+    [officialAnnouncements, currentUser]
+  );
+
   const value = useMemo(
     () => ({
       currentUser,
       loginAsRole,
+      loginAdmin,
+      hasConfiguredAdmin,
       registerUser,
       logout,
       updateCurrentUserProfile,
       uploadStudentResume,
       updateStudentProfessionalLinks,
       updateProfessionalLinks: updateStudentProfessionalLinks,
-      alumni,
-      students,
+      alumni: activeAlumni,
+      students: activeStudents,
       addStudent,
       addAlumni,
-      communities,
+      communities: activeCommunities,
+      communityRequests: safeCommunityRequests,
+      submitCommunityRequest,
+      adminApproveCommunityRequest,
+      adminRejectCommunityRequest,
+      updateManagedCommunityProfile,
+      adminUsers,
+      adminActivityLogs,
+      adminCreateUser,
+      adminUpdateUser,
+      adminSuspendUser,
+      adminReactivateUser,
+      adminSoftDeleteUser,
+      adminVerifyStudent,
+      adminUnverifyStudent,
+      adminBulkUpdateStudentVerification,
+      adminApproveAlumni,
+      adminRejectAlumni,
       joinCommunity,
       leaveCommunity,
       fetchCommunityById,
+      officialAnnouncements: visibleOfficialAnnouncements,
+      adminCreateOfficialAnnouncement,
+      adminUpdateOfficialAnnouncement,
+      adminDeleteOfficialAnnouncement,
       communityUpdates,
       addCommunityUpdate,
+      updateCommunityUpdate,
+      deleteCommunityUpdate,
       likeCommunityUpdate,
       alumniPosts,
       addAlumniPost,
+      updateAlumniPost,
+      deleteAlumniPost,
+      togglePinFeedPost,
       likeAlumniPost,
       addAlumniPostComment,
       deleteAlumniPostComment,
@@ -1985,24 +4115,52 @@ export function AppDataProvider({ children }) {
     [
       currentUser,
       loginAsRole,
+      loginAdmin,
+      hasConfiguredAdmin,
       registerUser,
       logout,
       updateCurrentUserProfile,
       uploadStudentResume,
       updateStudentProfessionalLinks,
-      alumni,
-      students,
+      activeAlumni,
+      activeStudents,
       addStudent,
       addAlumni,
-      communities,
+      activeCommunities,
+      safeCommunityRequests,
+      submitCommunityRequest,
+      adminApproveCommunityRequest,
+      adminRejectCommunityRequest,
+      updateManagedCommunityProfile,
+      adminUsers,
+      adminActivityLogs,
+      adminCreateUser,
+      adminUpdateUser,
+      adminSuspendUser,
+      adminReactivateUser,
+      adminSoftDeleteUser,
+      adminVerifyStudent,
+      adminUnverifyStudent,
+      adminBulkUpdateStudentVerification,
+      adminApproveAlumni,
+      adminRejectAlumni,
       joinCommunity,
       leaveCommunity,
       fetchCommunityById,
+      visibleOfficialAnnouncements,
+      adminCreateOfficialAnnouncement,
+      adminUpdateOfficialAnnouncement,
+      adminDeleteOfficialAnnouncement,
       communityUpdates,
       addCommunityUpdate,
+      updateCommunityUpdate,
+      deleteCommunityUpdate,
       likeCommunityUpdate,
       alumniPosts,
       addAlumniPost,
+      updateAlumniPost,
+      deleteAlumniPost,
+      togglePinFeedPost,
       likeAlumniPost,
       addAlumniPostComment,
       deleteAlumniPostComment,

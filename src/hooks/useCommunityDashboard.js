@@ -9,9 +9,10 @@ function formatNowTimestamp() {
   return `${datePart} ${timePart}`;
 }
 
-export function useCommunityDashboard(communityUser) {
+export function useCommunityDashboard(communityUser, actorUser = null) {
   const communityId = communityUser?.id || 'default-community';
-  const actorName = communityUser?.name || 'Community Admin';
+  const actingIdentity = actorUser || communityUser;
+  const actorName = actingIdentity?.name || 'Community Admin';
 
   const [stateByCommunity, setStateByCommunity] = useLocalStorage(
     'vistara-community-dashboard-v1',
@@ -56,6 +57,8 @@ export function useCommunityDashboard(communityUser) {
                 id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: formatNowTimestamp(),
                 actor: actorName,
+                actorId: actingIdentity?.id || '',
+                actorRole: actingIdentity?.role || 'community',
                 ...logEntry,
               },
               ...(nextState.activityLog || []),
@@ -71,7 +74,7 @@ export function useCommunityDashboard(communityUser) {
         };
       });
     },
-    [setStateByCommunity, communityId, communityUser, actorName]
+    [setStateByCommunity, communityId, communityUser, actorName, actingIdentity?.id, actingIdentity?.role]
   );
 
   // 2. Member Management

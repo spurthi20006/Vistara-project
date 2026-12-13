@@ -28,7 +28,10 @@ export function Navbar() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
+  const isAuthPage =
+    location.pathname === '/login' ||
+    location.pathname === '/register' ||
+    location.pathname === '/admin/login';
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -74,20 +77,33 @@ export function Navbar() {
   }, [mobileOpen]);
 
   const isCommunity = currentUser?.role === 'community';
+  const isAdmin = currentUser?.role === 'admin';
+  const isRestrictedShell = isCommunity || isAdmin;
+  const brandTarget = isAdmin ? '/admin' : isCommunity ? '/profile' : '/';
 
   const roleNavItems = useMemo(() => {
-    if (isCommunity) return [];
+    if (isAdmin) return [];
+    if (isCommunity) {
+      return [
+        { to: '/', label: 'Home Feed', end: true },
+        { to: '/profile', label: 'Community Dashboard' },
+      ];
+    }
     let items = [...PUBLIC_NAV_ITEMS];
     if (currentUser?.role === 'alumni') {
       items = items.filter((item) => item.to !== '/communities' && item.to !== '/hackathons');
     }
     return items;
-  }, [currentUser, isCommunity]);
+  }, [currentUser, isAdmin, isCommunity]);
 
   const mobileNavItems = useMemo(() => {
     if (!currentUser) return [];
+    if (isAdmin) {
+      return [{ to: '/admin', label: 'Admin Dashboard' }];
+    }
     if (isCommunity) {
       return [
+        { to: '/', label: 'Home Feed' },
         { to: '/profile', label: 'Dashboard' },
         { to: '/notifications', label: 'Notifications' },
       ];
@@ -97,7 +113,7 @@ export function Navbar() {
       { to: '/notifications', label: 'Notifications' },
       { to: '/profile', label: 'My Profile' },
     ];
-  }, [roleNavItems, currentUser, isCommunity]);
+  }, [roleNavItems, currentUser, isCommunity, isAdmin]);
 
   const roleShortLabel = currentUser?.roleLabel?.split(' ')[0] || 'Member';
   const avatarInitials = (currentUser?.name || 'V')
@@ -108,6 +124,7 @@ export function Navbar() {
     .join('');
 
   const handleLogout = () => {
+    const wasAdmin = currentUser?.role === 'admin';
     logout();
     setUserMenuOpen(false);
     closeMobileMenu();
@@ -116,21 +133,21 @@ export function Navbar() {
       title: 'Logged out',
       message: 'Please sign in to continue.',
     });
-    navigate('/login');
+    navigate(wasAdmin ? '/admin/login' : '/login');
   };
 
   return (
     <header className={`site-header ${scrollY > 10 ? 'is-scrolled' : ''}`}>
       <div className="container navbar-single-row">
         <div className="navbar-left-group">
-          <Link to={isCommunity ? '/profile' : '/'} className="navbar-brand" aria-label="Vistara home">
+          <Link to={brandTarget} className="navbar-brand" aria-label="Vistara home">
             <span className="brand-mark" aria-hidden="true">
               V
             </span>
             <span className="brand-text">Vistara</span>
           </Link>
 
-          {currentUser && !isAuthPage && !isCommunity && (
+          {currentUser && !isAuthPage && !isRestrictedShell && (
             <nav className="navbar-inline-nav" aria-label="Main navigation">
               {roleNavItems.map((item) => (
                 <NavLink
@@ -147,7 +164,7 @@ export function Navbar() {
         </div>
 
         <div className="navbar-right-group">
-          {currentUser && !isAuthPage && !isCommunity && (
+          {currentUser && !isAuthPage && !isRestrictedShell && (
             <div className="navbar-desktop-search">
               <SiteSearch />
             </div>
@@ -195,7 +212,7 @@ export function Navbar() {
             <span className="theme-toggle-text">{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
 
-          {currentUser && !isAuthPage && !isCommunity && <NotificationBell variant="navbar" />}
+          {currentUser && !isAuthPage && !isRestrictedShell && <NotificationBell variant="navbar" />}
 
           {currentUser ? (
             <div className="navbar-user-menu" ref={userMenuRef}>
@@ -245,7 +262,7 @@ export function Navbar() {
                     <strong>{currentUser.name}</strong>
                     <span>{currentUser.roleLabel}</span>
                   </div>
-                  {!isCommunity && (
+                  {!isRestrictedShell && (
                     <Link
                       to="/profile"
                       role="menuitem"
@@ -299,7 +316,7 @@ export function Navbar() {
         </div>
       </div>
 
-      {currentUser && !isAuthPage && (
+      {currentUser && !isAuthPage && !isRestrictedShell && (
         <div className="container navbar-mobile-search">
           <SiteSearch />
         </div>
@@ -325,7 +342,7 @@ export function Navbar() {
             tabIndex={-1}
           >
             <div className="mobile-menu-header">
-              <Link to={isCommunity ? '/profile' : '/'} className="navbar-brand" onClick={closeMobileMenu}>
+              <Link to={brandTarget} className="navbar-brand" onClick={closeMobileMenu}>
                 <span className="brand-mark" aria-hidden="true">
                   V
                 </span>

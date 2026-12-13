@@ -1,9 +1,14 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { PageMeta } from '../PageMeta';
 import { useAppData } from '../../context/AppDataContext';
 import { useToast } from '../../hooks/useToast';
 import { useCommunityDashboard } from '../../hooks/useCommunityDashboard';
+import { canManageCommunity } from '../../utils/communityRequests';
+import {
+  FEED_POST_TYPES,
+  canUserPublishCommunityPost,
+} from '../../utils/announcementsFeed';
 import { OverviewSection, AnalyticsSection, ActivityLogSection } from './OverviewAndAnalytics';
 import { MembersSection, TasksSection } from './MembersAndTasks';
 import { AnnouncementsSection, DiscussionsSection } from './AnnouncementsAndDiscussions';
@@ -24,18 +29,32 @@ const VALID_DASHBOARD_SECTIONS = new Set([
 ]);
 
 export function CommunityDashboard() {
+  const { id: routeCommunityId } = useParams();
   const {
     currentUser,
+    communities,
     students,
     alumni,
-    updateCurrentUserProfile,
+    communityUpdates,
+    updateManagedCommunityProfile,
     addCommunityUpdate,
+    updateCommunityUpdate,
+    deleteCommunityUpdate,
+    togglePinFeedPost,
   } = useAppData();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const paramSection = searchParams.get('section');
   const activeSection =
     paramSection && VALID_DASHBOARD_SECTIONS.has(paramSection) ? paramSection : 'overview';
+
+  const managedCommunity = routeCommunityId
+    ? (communities || []).find((c) => c.id === routeCommunityId) || null
+    : (communities || []).find((c) => c.id === currentUser?.id) || currentUser;
+
+  const isAuthorizedManager = Boolean(
+    managedCommunity && canManageCommunity(managedCommunity, currentUser)
+  );
 
   const handleSelectSection = (nextSection) => {
     const next = new URLSearchParams(searchParams);
@@ -48,11 +67,11 @@ export function CommunityDashboard() {
   };
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({
-    name: currentUser?.name || '',
-    category: currentUser?.category || 'Engineering',
-    location: currentUser?.location || '',
-    meetingSchedule: currentUser?.meetingSchedule || '',
-    bio: currentUser?.bio || '',
+    name: managedCommunity?.name || '',
+    category: managedCommunity?.category || 'Engineering',
+    location: managedCommunity?.location || '',
+    meetingSchedule: managedCommunity?.meetingSchedule || '',
+    bio: managedCommunity?.description || managedCommunity?.bio || '',
   });
 
   const {
@@ -77,7 +96,16 @@ export function CommunityDashboard() {
     deleteResource,
     saveMeeting,
     deleteMeeting,
-  } = useCommunityDashboard(currentUser);
+  } = useCommunityDashboard(managedCommunity, currentUser);
+
+  if (routeCommunityId && (!managedCommunity || !isAuthorizedManager)) {
+    return (
+      <Navigate
+        to={managedCommunity ? `/communities/${managedCommunity.id}` : '/communities'}
+        replace
+      />
+    );
+  }
 
   const navGroups = [
     {
@@ -135,10 +163,9 @@ export function CommunityDashboard() {
       });
       return;
     }
-    updateCurrentUserProfile({
+    updateManagedCommunityProfile(managedCommunity.id, {
       name: profileForm.name.trim(),
       category: profileForm.category.trim(),
-      yearOrBatch: profileForm.category.trim() || 'Campus Community',
       location: profileForm.location.trim(),
       meetingSchedule: profileForm.meetingSchedule.trim(),
       bio: profileForm.bio.trim(),
@@ -154,40 +181,63 @@ export function CommunityDashboard() {
   return (
     <>
       <PageMeta
-        title={`${currentUser?.name || 'Community'} Management Dashboard`}
+        title={`${managedCommunity?.name || 'Community'} Management Dashboard`}
         description="Manage community members, announcements, events, tasks, discussions, resources, meetings, analytics, and activity logs."
       />
       <header className="cdash-hero-band">
         <div className="container cdash-header-inner">
           <div className="cdash-brand">
             <img
-              src={currentUser?.avatar || '/images/project-campus-pulse.webp'}
-              alt={`${currentUser?.name || 'Community'} banner`}
+              src={
+                managedCommunity?.avatar ||
+                managedCommunity?.banner ||
+                '/images/project-campus-pulse.webp'
+              }
+              alt={`${managedCommunity?.name || 'Community'} banner`}
               width="60"
               height="60"
               className="cdash-logo"
             />
             <div className="cdash-title-group">
-              <span className="cdash-kicker">Community Management Dashboard</span>
-              <h1 className="cdash-title">{currentUser?.name || 'Campus Community'}</h1>
+              <span className="cdash-kicker">
+                {currentUser?.role === 'student'
+                  ? 'Authorized Community Manager Workspace'
+                  : 'Community Management Dashboard'}
+              </span>
+              <h1 className="cdash-title">{managedCommunity?.name || 'Campus Community'}</h1>
               <p className="cdash-subtitle">
-                {[currentUser?.category, currentUser?.location, currentUser?.email]
+                {[
+                  managedCommunity?.category,
+                  managedCommunity?.location,
+                  managedCommunity?.email,
+                  currentUser?.role === 'student'
+                    ? `Acting Manager: ${currentUser.name}`
+                    : null,
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               </p>
             </div>
           </div>
           <div className="cdash-header-actions">
+            {routeCommunityId && (
+              <Link
+                to={`/communities/${managedCommunity.id}`}
+                className="btn btn-sm cdash-header-btn"
+              >
+                &larr; Community Page
+              </Link>
+            )}
             <button
               type="button"
               className="btn btn-sm cdash-header-btn"
               onClick={() => {
                 setProfileForm({
-                  name: currentUser?.name || '',
-                  category: currentUser?.category || 'Engineering',
-                  location: currentUser?.location || '',
-                  meetingSchedule: currentUser?.meetingSchedule || '',
-                  bio: currentUser?.bio || '',
+                  name: managedCommunity?.name || '',
+                  category: managedCommunity?.category || 'Engineering',
+                  location: managedCommunity?.location || '',
+                  meetingSchedule: managedCommunity?.meetingSchedule || '',
+                  bio: managedCommunity?.description || managedCommunity?.bio || '',
                 });
                 setIsEditingProfile((prev) => !prev);
               }}
@@ -321,10 +371,19 @@ export function CommunityDashboard() {
             {activeSection === 'announcements' && (
               <AnnouncementsSection
                 announcements={dashboardState.announcements}
-                communityUser={currentUser}
+                communityUser={managedCommunity}
+                communityFeedPosts={(communityUpdates || []).filter(
+                  (u) => u.communityId === managedCommunity?.id
+                )}
+                canPublishFeed={canUserPublishCommunityPost(managedCommunity, currentUser)}
                 onSaveAnnouncement={saveAnnouncement}
                 onDeleteAnnouncement={deleteAnnouncement}
                 onBroadcastCommunityUpdate={addCommunityUpdate}
+                onUpdateCommunityUpdate={updateCommunityUpdate}
+                onDeleteCommunityUpdate={deleteCommunityUpdate}
+                onTogglePinCommunityPost={(postId) =>
+                  togglePinFeedPost({ postType: FEED_POST_TYPES.COMMUNITY_POST, postId })
+                }
               />
             )}
             {activeSection === 'events' && (

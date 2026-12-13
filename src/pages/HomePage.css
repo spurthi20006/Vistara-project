@@ -771,3 +771,164 @@
   border-color: rgba(99, 102, 241, 0.2);
   color: #3730a3;
 }
+
+/* Official Announcements, Pinned Indicators & Owner Actions */
+.feed-card-announcement {
+  border-left: 4px solid #0f2744;
+  background: linear-gradient(180deg, rgba(15, 39, 68, 0.04) 0%, var(--bg-surface) 100%);
+}
+
+:root[data-theme='dark'] .feed-card-announcement {
+  border-left-color: var(--vanilla-200, #eeebda);
+  background: linear-gradient(180deg, rgba(238, 235, 218, 0.08) 0%, var(--bg-surface) 100%);
+}
+
+.feed-avatar-announcement {
+  background-color: #0f2744;
+  color: #eeebda;
+  border-color: #0f2744;
+}
+
+:root[data-theme='dark'] .feed-avatar-announcement {
+  background-color: var(--vanilla-200, #eeebda);
+  color: #111827;
+  border-color: var(--vanilla-200, #eeebda);
+}
+
+.feed-type-announcement {
+  background-color: #0f2744;
+  color: #ffffff;
+  border: 1px solid #0f2744;
+  font-weight: 700;
+}
+
+:root[data-theme='dark'] .feed-type-announcement {
+  background-color: var(--vanilla-200, #eeebda);
+  color: #0f172a;
+  border-color: var(--vanilla-200, #eeebda);
+}
+
+.feed-card-pinned {
+  box-shadow: 0 4px 16px rgba(15, 39, 68, 0.09);
+  border-color: rgba(15, 39, 68, 0.28);
+}
+
+.feed-badge-stack {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.feed-pin-pill {
+  background-color: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.15rem 0.5rem;
+}
+
+:root[data-theme='dark'] .feed-pin-pill {
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.feed-community-logo-code {
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--text-primary);
+}
+
+.feed-owner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border-color);
+}
+
+.feed-pin-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+/* Embedded Feed inside Admin Dashboard & Branch Targeting Controls */
+.campus-feed-section--embedded {
+  padding-block: 0;
+}
+
+.campus-feed-section--embedded .feed-filter-bar {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.campus-feed-section--embedded .feed-tabs {
+  flex-wrap: wrap;
+}
+
+.campus-feed-section--embedded .feed-grid {
+  margin-bottom: 0;
+}
+
+.feed-branch-targeting-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.feed-branch-all-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.feed-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 0.4rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface-alt);
+}
+
+.feed-branch-grid.is-all-selected {
+  opacity: 0.72;
+}
+
+.feed-branch-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 0.22rem 0.35rem;
+  border-radius: var(--radius-sm);
+}
+
+.feed-branch-option.is-selected {
+  background-color: var(--accent-soft);
+}
+
+.feed-targeting-summary {
+  margin: 0.45rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+

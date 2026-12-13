@@ -6,7 +6,13 @@ import { ProfessionalLinksSection } from '../components/ProfessionalLinksSection
 import { VisibilitySelector } from '../components/VisibilitySelector';
 import { AlumniPostInteractions } from '../components/AlumniPostInteractions';
 import { AlumniPostTagPicker, PostHashtags } from '../components/AlumniPostTagPicker';
+import { AlumniVerificationBadge } from '../components/AlumniVerificationBadge';
 import { CommunityDashboard } from '../components/community/CommunityDashboard';
+import {
+  ALUMNI_VERIFICATION_STATUS,
+  normalizeAlumniVerificationStatus,
+} from '../utils/alumniVerification';
+import { FEED_POST_TYPES } from '../utils/announcementsFeed';
 import { useAppData, getVisibilityBadgeLabel } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import {
@@ -105,15 +111,25 @@ export function MyProfilePage() {
 function MemberProfilePage() {
   const {
     currentUser,
+    alumni,
     updateCurrentUserProfile,
     uploadStudentResume,
     alumniPosts,
     addAlumniPost,
+    updateAlumniPost,
+    deleteAlumniPost,
+    togglePinFeedPost,
   } = useAppData();
   const { showToast } = useToast();
 
   const isAlumni = currentUser?.role === 'alumni';
   const isStudent = currentUser?.role === 'student';
+  const liveAlumniRecord = isAlumni
+    ? (alumni || []).find((a) => a.id === currentUser?.id) || currentUser
+    : null;
+  const alumniVerificationStatus = isAlumni
+    ? normalizeAlumniVerificationStatus(liveAlumniRecord)
+    : null;
 
   const [isEditing, setIsEditing] = useState(false);
   const [formState, setFormState] = useState(() => buildFormFromUser(currentUser));
@@ -170,6 +186,8 @@ function MemberProfilePage() {
 
   // Alumni: + Post state with media attachments (photo, video, file)
   const [isAlumniPostOpen, setIsAlumniPostOpen] = useState(false);
+  const [editingAlumniPostId, setEditingAlumniPostId] = useState(null);
+  const [confirmDeletePostId, setConfirmDeletePostId] = useState(null);
   const [alumniPostForm, setAlumniPostForm] = useState({
     title: '',
     category: 'Mentorship',
@@ -180,6 +198,7 @@ function MemberProfilePage() {
     photoUrl: '',
     videoUrl: '',
     fileAttachment: null,
+    isPinned: false,
   });
 
   const refs = {
@@ -680,6 +699,23 @@ function MemberProfilePage() {
     reader.readAsDataURL(file);
   };
 
+  const handleOpenEditAlumniPost = (post) => {
+    setEditingAlumniPostId(post.id);
+    setAlumniPostForm({
+      title: post.title || '',
+      category: post.category || 'Mentorship',
+      tags: Array.isArray(post.tags) ? post.tags : [],
+      content: post.content || '',
+      linkUrl: post.linkUrl || '',
+      schedule: post.schedule || '',
+      photoUrl: post.photoUrl || '',
+      videoUrl: post.videoUrl || '',
+      fileAttachment: post.fileAttachment || null,
+      isPinned: Boolean(post.isPinned),
+    });
+    setIsAlumniPostOpen(true);
+  };
+
   const handlePublishAlumniPost = (e) => {
     e.preventDefault();
     if (!alumniPostForm.title.trim() || !alumniPostForm.content.trim()) {
@@ -690,9 +726,9 @@ function MemberProfilePage() {
       });
       return;
     }
-    addAlumniPost({
+    const payload = {
       title: alumniPostForm.title,
-      category: alumniPostForm.tags[0] || 'Alumni Post',
+      category: alumniPostForm.tags[0] || alumniPostForm.category || 'Alumni Post',
       tags: alumniPostForm.tags,
       content: alumniPostForm.content,
       linkUrl: alumniPostForm.linkUrl,
@@ -700,12 +736,24 @@ function MemberProfilePage() {
       photoUrl: alumniPostForm.photoUrl,
       videoUrl: alumniPostForm.videoUrl,
       fileAttachment: alumniPostForm.fileAttachment,
-    });
-    showToast({
-      type: 'success',
-      title: 'Post Published!',
-      message: 'Your alumni broadcast post is now live on the Campus Feed.',
-    });
+      isPinned: Boolean(alumniPostForm.isPinned),
+    };
+    if (editingAlumniPostId) {
+      updateAlumniPost(editingAlumniPostId, payload);
+      showToast({
+        type: 'success',
+        title: 'Post Updated',
+        message: 'Your alumni post changes are now live on the Campus Feed.',
+      });
+    } else {
+      addAlumniPost(payload);
+      showToast({
+        type: 'success',
+        title: 'Post Published!',
+        message: 'Your alumni broadcast post is now live on the Campus Feed.',
+      });
+    }
+    setEditingAlumniPostId(null);
     setAlumniPostForm({
       title: '',
       category: 'Mentorship',
@@ -716,6 +764,7 @@ function MemberProfilePage() {
       photoUrl: '',
       videoUrl: '',
       fileAttachment: null,
+      isPinned: false,
     });
     setIsAlumniPostOpen(false);
   };
@@ -818,6 +867,9 @@ function MemberProfilePage() {
                   <div className="detail-badges-row">
                     <span className="tag">{currentUser.roleLabel}</span>
                     {displayYearOrBatch && <span className="tag">{displayYearOrBatch}</span>}
+                    {isAlumni && (
+                      <AlumniVerificationBadge record={liveAlumniRecord} showNonApproved />
+                    )}
                   </div>
                   <h2 className="profile-detail-name">{currentUser.name}</h2>
                   <p className="profile-detail-sub">
@@ -837,6 +889,35 @@ function MemberProfilePage() {
                   )}
                 </div>
               </header>
+
+              {isAlumni && alumniVerificationStatus !== ALUMNI_VERIFICATION_STATUS.APPROVED && (
+                <div
+                  className={
+                    alumniVerificationStatus === ALUMNI_VERIFICATION_STATUS.REJECTED
+                      ? 'error-summary'
+                      : 'utm-notice'
+                  }
+                  role="status"
+                >
+                  {alumniVerificationStatus === ALUMNI_VERIFICATION_STATUS.REJECTED ? (
+                    <>
+                      <h3>Alumni Verification Rejected</h3>
+                      <p style={{ margin: 0 }}>
+                        Your alumni verification application was marked{' '}
+                        <strong>REJECTED</strong>
+                        {liveAlumniRecord?.verificationReason
+                          ? `: ${liveAlumniRecord.verificationReason}`
+                          : ' by an administrator.'}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <strong>Verification Pending:</strong> Your alumni profile is awaiting
+                      administrator approval before displaying the Verified Alumni badge.
+                    </>
+                  )}
+                </div>
+              )}
 
               {currentUser.bio && (
                 <section aria-labelledby="view-bio-heading">
@@ -1065,7 +1146,22 @@ function MemberProfilePage() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm btn-alumni-post"
-                      onClick={() => setIsAlumniPostOpen(true)}
+                      onClick={() => {
+                        setEditingAlumniPostId(null);
+                        setAlumniPostForm({
+                          title: '',
+                          category: 'Mentorship',
+                          tags: [],
+                          content: '',
+                          linkUrl: '',
+                          schedule: '',
+                          photoUrl: '',
+                          videoUrl: '',
+                          fileAttachment: null,
+                          isPinned: false,
+                        });
+                        setIsAlumniPostOpen(true);
+                      }}
                     >
                       + Post
                     </button>
@@ -1081,7 +1177,10 @@ function MemberProfilePage() {
                       {myAlumniPosts.map((post) => (
                         <div key={post.id} className="alumni-profile-post-card">
                           <div className="post-header-line">
-                            <span className="tag">{post.category}</span>
+                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <span className="tag">{post.category}</span>
+                              {post.isPinned && <span className="tag feed-pin-pill">📌 Pinned</span>}
+                            </div>
                             <span className="card-muted">{post.createdAt}</span>
                           </div>
                           <h4 className="post-title">{post.title}</h4>
@@ -1137,6 +1236,68 @@ function MemberProfilePage() {
                           {post.schedule && (
                             <div className="post-schedule-badge">🗓️ {post.schedule}</div>
                           )}
+                          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.6rem', marginBottom: '0.4rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => {
+                                const updated = togglePinFeedPost({
+                                  postType: FEED_POST_TYPES.ALUMNI_POST,
+                                  postId: post.id,
+                                });
+                                showToast({
+                                  type: 'success',
+                                  title: updated.isPinned ? 'Post Pinned' : 'Post Unpinned',
+                                  message: updated.isPinned
+                                    ? `"${post.title}" pinned on the feed.`
+                                    : `"${post.title}" unpinned.`,
+                                });
+                              }}
+                            >
+                              {post.isPinned ? 'Unpin' : '📌 Pin'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleOpenEditAlumniPost(post)}
+                            >
+                              Edit
+                            </button>
+                            {confirmDeletePostId === post.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  onClick={() => {
+                                    deleteAlumniPost(post.id);
+                                    setConfirmDeletePostId(null);
+                                    showToast({
+                                      type: 'info',
+                                      title: 'Post Deleted',
+                                      message: `Removed "${post.title}".`,
+                                    });
+                                  }}
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => setConfirmDeletePostId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => setConfirmDeletePostId(post.id)}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
                           <AlumniPostInteractions
                             post={post}
                             extraActions={
@@ -2356,11 +2517,16 @@ function MemberProfilePage() {
         >
           <div className="modal-content card">
             <div className="modal-header">
-              <h3 id="modal-prof-post-title">Publish Alumni Announcement / Post</h3>
+              <h3 id="modal-prof-post-title">
+                {editingAlumniPostId ? 'Edit Alumni Post' : 'Publish Alumni Announcement / Post'}
+              </h3>
               <button
                 type="button"
                 className="modal-close-btn"
-                onClick={() => setIsAlumniPostOpen(false)}
+                onClick={() => {
+                  setIsAlumniPostOpen(false);
+                  setEditingAlumniPostId(null);
+                }}
                 aria-label="Close modal"
               >
                 &times;
@@ -2546,16 +2712,30 @@ function MemberProfilePage() {
                 )}
               </div>
 
+              <label className="feed-pin-checkbox">
+                <input
+                  type="checkbox"
+                  checked={Boolean(alumniPostForm.isPinned)}
+                  onChange={(e) =>
+                    setAlumniPostForm({ ...alumniPostForm, isPinned: e.target.checked })
+                  }
+                />
+                <span>Pin this alumni post</span>
+              </label>
+
               <div className="modal-actions">
                 <button
                   type="button"
                   className="btn btn-outline"
-                  onClick={() => setIsAlumniPostOpen(false)}
+                  onClick={() => {
+                    setIsAlumniPostOpen(false);
+                    setEditingAlumniPostId(null);
+                  }}
                 >
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">
-                  Publish to Campus Feed
+                  {editingAlumniPostId ? 'Save Changes' : 'Publish to Campus Feed'}
                 </button>
               </div>
             </form>

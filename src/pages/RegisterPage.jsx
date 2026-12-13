@@ -22,6 +22,11 @@ export function RegisterPage() {
     role: 'student',
     department: 'Computer Science & Engineering',
     graduationYear: '2027',
+    company: '',
+    jobRole: '',
+    usn: '',
+    linkedinUrl: '',
+    verificationNote: '',
     password: '',
     confirmPassword: '',
   });
@@ -81,6 +86,15 @@ export function RegisterPage() {
       role: formData.role,
       department: formData.department,
       graduationYear: formData.graduationYear.trim(),
+      ...(formData.role === 'alumni'
+        ? {
+            company: formData.company.trim(),
+            jobRole: formData.jobRole.trim(),
+            usn: formData.usn.trim(),
+            linkedinUrl: formData.linkedinUrl.trim(),
+            verificationNote: formData.verificationNote.trim(),
+          }
+        : {}),
       utm: latestUtm,
     };
 
@@ -88,7 +102,10 @@ export function RegisterPage() {
     showToast({
       type: 'success',
       title: 'Registration successful',
-      message: `Account created for ${registrationRequestPayload.name}.`,
+      message:
+        created.role === 'alumni'
+          ? `Account created for ${registrationRequestPayload.name}. Alumni verification is pending administrator review.`
+          : `Account created for ${registrationRequestPayload.name}.`,
     });
     navigate(created.role === 'community' ? '/profile' : '/');
   };
@@ -244,6 +261,87 @@ export function RegisterPage() {
                 ))}
               </select>
             </div>
+
+            {formData.role === 'alumni' && (
+              <>
+                <div className="two-col-grid">
+                  <div className="form-field">
+                    <label htmlFor="reg-alumni-company" className="form-label">
+                      Current Company
+                    </label>
+                    <input
+                      id="reg-alumni-company"
+                      type="text"
+                      className="form-input"
+                      value={formData.company}
+                      onChange={(e) => setFormData({ ...formData, company: e.target.value })}
+                      placeholder="e.g., Razorpay"
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="reg-alumni-designation" className="form-label">
+                      Job Designation
+                    </label>
+                    <input
+                      id="reg-alumni-designation"
+                      type="text"
+                      className="form-input"
+                      value={formData.jobRole}
+                      onChange={(e) => setFormData({ ...formData, jobRole: e.target.value })}
+                      placeholder="e.g., Senior Backend Engineer"
+                    />
+                  </div>
+                </div>
+
+                <div className="two-col-grid">
+                  <div className="form-field">
+                    <label htmlFor="reg-alumni-usn" className="form-label">
+                      University Seat Number (Optional)
+                    </label>
+                    <input
+                      id="reg-alumni-usn"
+                      type="text"
+                      className="form-input"
+                      value={formData.usn}
+                      onChange={(e) => setFormData({ ...formData, usn: e.target.value })}
+                      placeholder="e.g., 1IP16CS014"
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="reg-alumni-linkedin" className="form-label">
+                      LinkedIn Profile (Optional)
+                    </label>
+                    <input
+                      id="reg-alumni-linkedin"
+                      type="url"
+                      className="form-input"
+                      value={formData.linkedinUrl}
+                      onChange={(e) => setFormData({ ...formData, linkedinUrl: e.target.value })}
+                      placeholder="https://www.linkedin.com/in/..."
+                    />
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="reg-alumni-ver-note" className="form-label">
+                    Verification Details / Reference (Optional)
+                  </label>
+                  <input
+                    id="reg-alumni-ver-note"
+                    type="text"
+                    className="form-input"
+                    value={formData.verificationNote}
+                    onChange={(e) => setFormData({ ...formData, verificationNote: e.target.value })}
+                    placeholder="e.g., Degree certificate ID or faculty reference"
+                  />
+                </div>
+
+                <div className="utm-notice" role="note">
+                  New alumni applications enter <strong>PENDING</strong> status and receive the Verified
+                  Alumni badge once approved by a Vistara administrator.
+                </div>
+              </>
+            )}
 
             <PasswordField
               ref={refs.password}

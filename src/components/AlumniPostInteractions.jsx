@@ -99,7 +99,9 @@ export function AlumniPostInteractions({ post, extraActions = null }) {
               {comments.map((cmt) => {
                 const canDelete =
                   Boolean(currentUser?.id) &&
-                  (cmt.authorId === currentUser.id || post.authorId === currentUser.id);
+                  (currentUser.role === 'admin' ||
+                    cmt.authorId === currentUser.id ||
+                    post.authorId === currentUser.id);
                 return (
                   <li key={cmt.id} className="alumni-comment-item">
                     <div className="alumni-comment-head">

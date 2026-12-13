@@ -6,6 +6,7 @@ import { ConfirmModal } from '../components/ConfirmModal';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import { useDetailFetch, hasText, hasItems } from '../hooks/useDetailFetch';
+import { canManageCommunity } from '../utils/communityRequests';
 import './DetailPages.css';
 
 function renderCommunityLogo(logo, name) {
@@ -31,12 +32,14 @@ function renderCommunityLogo(logo, name) {
 export function CommunityDetailPage() {
   const { id } = useParams();
   const location = useLocation();
-  const { communities, fetchCommunityById, joinCommunity, leaveCommunity } = useAppData();
+  const { currentUser, communities, fetchCommunityById, joinCommunity, leaveCommunity } =
+    useAppData();
   const { showToast } = useToast();
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
 
   const { status, errorMessage, retry } = useDetailFetch(id, fetchCommunityById);
   const community = communities.find((item) => item.id === id);
+  const isAuthorizedManager = canManageCommunity(community, currentUser);
   const backTarget = location.state?.from || '/communities';
 
   if (status === 'loading') {
@@ -173,6 +176,11 @@ export function CommunityDetailPage() {
             </div>
 
             <div className="detail-hero-actions">
+              {isAuthorizedManager && (
+                <Link to={`/communities/${community.id}/manage`} className="btn btn-secondary">
+                  Manage Community
+                </Link>
+              )}
               {community.joined ? (
                 <button
                   type="button"
@@ -201,6 +209,32 @@ export function CommunityDetailPage() {
                 About This Community
               </h2>
               <p className="card-muted">{community.description}</p>
+            </section>
+          )}
+
+          {(hasText(community.purpose) || hasText(community.proposedActivities)) && (
+            <section className="detail-section" aria-labelledby="comm-charter-heading">
+              <h2 id="comm-charter-heading" className="detail-section-heading">
+                Purpose &amp; Planned Activities
+              </h2>
+              <div className="detail-meta-grid">
+                {hasText(community.purpose) && (
+                  <div className="detail-meta-item">
+                    <span className="detail-meta-label">Purpose &amp; Objectives</span>
+                    <span className="detail-meta-value" style={{ fontWeight: 400 }}>
+                      {community.purpose}
+                    </span>
+                  </div>
+                )}
+                {hasText(community.proposedActivities) && (
+                  <div className="detail-meta-item">
+                    <span className="detail-meta-label">Proposed Activities</span>
+                    <span className="detail-meta-value" style={{ fontWeight: 400 }}>
+                      {community.proposedActivities}
+                    </span>
+                  </div>
+                )}
+              </div>
             </section>
           )}
 

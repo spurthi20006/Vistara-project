@@ -31,6 +31,9 @@ export function Layout({ children }) {
   const location = useLocation();
   const { currentUser } = useAppData();
   const isMessagesRoute = location.pathname === '/messages';
+  const isAdminRoute =
+    location.pathname === '/admin' || location.pathname === '/admin/login';
+  const isAdminUser = currentUser?.role === 'admin';
 
   useEffect(() => {
     const syncAllTextareas = () => {
@@ -78,7 +81,10 @@ export function Layout({ children }) {
       </main>
       {!isMessagesRoute && <Footer />}
       {!isMessagesRoute && <BackToTop />}
-      {!isMessagesRoute && (currentUser ? <NotificationBell variant="floating" /> : <FloatingContact />)}
+      {!isMessagesRoute &&
+        !isAdminRoute &&
+        !isAdminUser &&
+        (currentUser ? <NotificationBell variant="floating" /> : <FloatingContact />)}
       <CookieBanner />
       <ToastContainer />
     </>

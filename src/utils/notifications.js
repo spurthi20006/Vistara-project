@@ -116,7 +116,7 @@ export function buildInitialNotificationsForUser(
     messagesByThread = {},
   }
 ) {
-  if (!user?.id) return [];
+  if (!user?.id || user.role === 'admin') return [];
 
   const allMembers = [
     ...alumni.map((a) => ({ ...a, memberKind: 'alumni' })),

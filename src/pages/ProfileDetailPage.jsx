@@ -4,6 +4,7 @@ import { CopyButton } from '../components/CopyButton';
 import { ProfessionalLinksSection } from '../components/ProfessionalLinksSection';
 import { AlumniPostInteractions } from '../components/AlumniPostInteractions';
 import { PostHashtags } from '../components/AlumniPostTagPicker';
+import { AlumniVerificationBadge } from '../components/AlumniVerificationBadge';
 import {
   useAppData,
   canViewScopedPost,
@@ -113,7 +114,10 @@ export function ProfileDetailPage({ kind }) {
               className="profile-detail-avatar"
             />
             <div className="profile-hero-info">
-              <span className="tag">{kind === 'alumni' ? `Alumni · Class of ${person.graduationYear}` : person.year}</span>
+              <div className="detail-badges-row">
+                <span className="tag">{kind === 'alumni' ? `Alumni · Class of ${person.graduationYear}` : person.year}</span>
+                {kind === 'alumni' && <AlumniVerificationBadge record={person} showNonApproved />}
+              </div>
               <h1 className="profile-detail-name">{person.name}</h1>
               <p className="profile-detail-sub">
                 {kind === 'alumni'

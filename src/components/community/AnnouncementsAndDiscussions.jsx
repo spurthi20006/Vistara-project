@@ -4,20 +4,29 @@ import { useToast } from '../../hooks/useToast';
 export function AnnouncementsSection({
   announcements = [],
   communityUser,
+  communityFeedPosts = [],
+  canPublishFeed = true,
   onSaveAnnouncement,
   onDeleteAnnouncement,
   onBroadcastCommunityUpdate,
+  onUpdateCommunityUpdate,
+  onDeleteCommunityUpdate,
+  onTogglePinCommunityPost,
 }) {
   const { showToast } = useToast();
   const [statusFilter, setStatusFilter] = useState('All');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingFeedId, setEditingFeedId] = useState(null);
   const [form, setForm] = useState({
     title: '',
     content: '',
     audience: 'All Members',
     status: 'Published',
     scheduledFor: '',
+    linkUrl: '',
+    photoUrl: '',
+    fileAttachment: null,
     pinned: false,
   });
 
@@ -29,6 +38,14 @@ export function AnnouncementsSection({
     return [...base].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }, [announcements, statusFilter]);
 
+  const sortedFeedPosts = useMemo(
+    () =>
+      [...(communityFeedPosts || [])].sort(
+        (a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned))
+      ),
+    [communityFeedPosts]
+  );
+
   const resetForm = () => {
     setForm({
       title: '',
@@ -36,10 +53,41 @@ export function AnnouncementsSection({
       audience: 'All Members',
       status: 'Published',
       scheduledFor: '',
+      linkUrl: '',
+      photoUrl: '',
+      fileAttachment: null,
       pinned: false,
     });
     setEditingId(null);
+    setEditingFeedId(null);
     setShowForm(false);
+  };
+
+  const handlePhotoUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setForm((prev) => ({ ...prev, photoUrl: ev.target?.result || '' }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const sizeStr =
+      file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setForm((prev) => ({
+        ...prev,
+        fileAttachment: { name: file.name, size: sizeStr, url: ev.target?.result || '' },
+      }));
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = (e) => {
@@ -60,57 +108,129 @@ export function AnnouncementsSection({
       });
       return;
     }
-
-    onSaveAnnouncement(form, editingId);
-    if (!editingId && form.status === 'Published' && onBroadcastCommunityUpdate) {
-      onBroadcastCommunityUpdate({
-        communityId: communityUser?.id,
-        communityName: communityUser?.name,
-        category: communityUser?.category || 'Engineering',
-        title: form.title.trim(),
-        content: form.content.trim(),
-        schedule: form.scheduledFor || 'Published Notice',
+    if (form.status === 'Published' && !canPublishFeed) {
+      showToast({
+        type: 'error',
+        title: 'Publishing restricted',
+        message: 'Only approved, active communities can publish posts to the shared Home Feed.',
       });
+      return;
     }
 
-    showToast({
-      type: 'success',
-      title: editingId ? 'Announcement updated' : `Announcement ${form.status.toLowerCase()}`,
-      message: `"${form.title.trim()}" has been saved.`,
-    });
-    resetForm();
+    try {
+      if (editingFeedId && !editingId && onUpdateCommunityUpdate) {
+        onUpdateCommunityUpdate(editingFeedId, {
+          title: form.title.trim(),
+          content: form.content.trim(),
+          schedule: form.scheduledFor || 'Published Notice',
+          linkUrl: form.linkUrl,
+          photoUrl: form.photoUrl,
+          fileAttachment: form.fileAttachment,
+          isPinned: Boolean(form.pinned),
+        });
+        showToast({
+          type: 'success',
+          title: 'Community post updated',
+          message: `"${form.title.trim()}" has been updated on the Home Feed.`,
+        });
+        resetForm();
+        return;
+      }
+
+      const generatedFeedId =
+        !editingId && form.status === 'Published' ? `cupd-${Date.now()}` : null;
+      const existingAnn = editingId ? announcements.find((a) => a.id === editingId) : null;
+      const syncedFeedId = generatedFeedId || existingAnn?.feedPostId || null;
+
+      onSaveAnnouncement({ ...form, feedPostId: syncedFeedId }, editingId);
+
+      if (!editingId && form.status === 'Published' && onBroadcastCommunityUpdate) {
+        onBroadcastCommunityUpdate({
+          id: generatedFeedId,
+          communityId: communityUser?.id,
+          communityName: communityUser?.name,
+          category: communityUser?.category || 'Engineering',
+          title: form.title.trim(),
+          content: form.content.trim(),
+          schedule: form.scheduledFor || 'Published Notice',
+          linkUrl: form.linkUrl,
+          photoUrl: form.photoUrl,
+          fileAttachment: form.fileAttachment,
+          isPinned: Boolean(form.pinned),
+        });
+      } else if (editingId && syncedFeedId && onUpdateCommunityUpdate) {
+        onUpdateCommunityUpdate(syncedFeedId, {
+          title: form.title.trim(),
+          content: form.content.trim(),
+          schedule: form.scheduledFor || 'Published Notice',
+          linkUrl: form.linkUrl,
+          photoUrl: form.photoUrl,
+          fileAttachment: form.fileAttachment,
+          isPinned: Boolean(form.pinned),
+        });
+      }
+
+      showToast({
+        type: 'success',
+        title: editingId ? 'Announcement updated' : `Announcement ${form.status.toLowerCase()}`,
+        message: `"${form.title.trim()}" saved under ${communityUser?.name || 'community'}.`,
+      });
+      resetForm();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to publish',
+        message: err?.message || 'Community publishing failed.',
+      });
+    }
   };
 
   return (
     <div className="cdash-main">
       <div className="cdash-section-head">
         <div>
-          <h2>Announcements</h2>
+          <h2>Announcements &amp; Home Feed Posts</h2>
           <p className="cdash-section-desc">
-            Create, edit, schedule, pin, and manage community-wide announcements.
+            Create, edit, pin, and manage posts published under{' '}
+            <strong>{communityUser?.name || 'this community'}</strong>.
           </p>
         </div>
         <button
           type="button"
           className="btn btn-primary btn-sm"
+          disabled={!canPublishFeed}
           onClick={() => {
-            if (showForm && !editingId) {
+            if (showForm && !editingId && !editingFeedId) {
               resetForm();
             } else {
               setEditingId(null);
+              setEditingFeedId(null);
               setShowForm(true);
             }
           }}
         >
-          {showForm && !editingId ? 'Close Form' : '+ New Announcement'}
+          {showForm && !editingId && !editingFeedId ? 'Close Form' : '+ New Community Post'}
         </button>
       </div>
 
+      {!canPublishFeed && (
+        <div className="card cdash-panel" role="status">
+          <p className="card-muted" style={{ margin: 0 }}>
+            Publishing is disabled because this community is not currently active/approved or you are
+            not an authorized community manager.
+          </p>
+        </div>
+      )}
+
       {showForm && (
         <form className="cdash-form-card" onSubmit={handleSubmit}>
-          <h3>{editingId ? 'Edit Announcement' : 'Create Community Announcement'}</h3>
+          <h3>
+            {editingId || editingFeedId
+              ? 'Edit Community Post'
+              : `Create Post as ${communityUser?.name || 'Community'}`}
+          </h3>
           <div className="form-field">
-            <label htmlFor="ann-title" className="form-label">Announcement Title *</label>
+            <label htmlFor="ann-title" className="form-label">Post / Announcement Title *</label>
             <input
               id="ann-title"
               type="text"
@@ -121,36 +241,38 @@ export function AnnouncementsSection({
               required
             />
           </div>
-          <div className="cdash-form-grid">
-            <div className="form-field">
-              <label htmlFor="ann-audience" className="form-label">Target Audience</label>
-              <select
-                id="ann-audience"
-                className="form-select"
-                value={form.audience}
-                onChange={(e) => setForm({ ...form, audience: e.target.value })}
-              >
-                <option value="All Members">All Members</option>
-                <option value="Active Members">Active Members</option>
-                <option value="Core Team & Builders">Core Team &amp; Builders</option>
-                <option value="First-Year Cohort">First-Year Cohort</option>
-              </select>
+          {!editingFeedId && (
+            <div className="cdash-form-grid">
+              <div className="form-field">
+                <label htmlFor="ann-audience" className="form-label">Target Audience</label>
+                <select
+                  id="ann-audience"
+                  className="form-select"
+                  value={form.audience}
+                  onChange={(e) => setForm({ ...form, audience: e.target.value })}
+                >
+                  <option value="All Members">All Members</option>
+                  <option value="Active Members">Active Members</option>
+                  <option value="Core Team & Builders">Core Team &amp; Builders</option>
+                  <option value="First-Year Cohort">First-Year Cohort</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label htmlFor="ann-status" className="form-label">Publishing Status</label>
+                <select
+                  id="ann-status"
+                  className="form-select"
+                  value={form.status}
+                  onChange={(e) => setForm({ ...form, status: e.target.value })}
+                >
+                  <option value="Published">Publish to Home Feed</option>
+                  <option value="Scheduled">Schedule for Later</option>
+                  <option value="Draft">Save as Draft</option>
+                </select>
+              </div>
             </div>
-            <div className="form-field">
-              <label htmlFor="ann-status" className="form-label">Publishing Status</label>
-              <select
-                id="ann-status"
-                className="form-select"
-                value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value })}
-              >
-                <option value="Published">Publish Now</option>
-                <option value="Scheduled">Schedule for Later</option>
-                <option value="Draft">Save as Draft</option>
-              </select>
-            </div>
-          </div>
-          {form.status === 'Scheduled' && (
+          )}
+          {form.status === 'Scheduled' && !editingFeedId && (
             <div className="form-field">
               <label htmlFor="ann-schedule" className="form-label">Scheduled Date &amp; Time *</label>
               <input
@@ -162,6 +284,30 @@ export function AnnouncementsSection({
               />
             </div>
           )}
+          <div className="cdash-form-grid">
+            <div className="form-field">
+              <label htmlFor="ann-link" className="form-label">Resource URL (Optional)</label>
+              <input
+                id="ann-link"
+                type="url"
+                className="form-input"
+                value={form.linkUrl}
+                onChange={(e) => setForm({ ...form, linkUrl: e.target.value })}
+                placeholder="https://..."
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="ann-timing" className="form-label">Session Timing (Optional)</label>
+              <input
+                id="ann-timing"
+                type="text"
+                className="form-input"
+                value={form.status === 'Scheduled' ? form.scheduledFor : form.scheduledFor}
+                onChange={(e) => setForm({ ...form, scheduledFor: e.target.value })}
+                placeholder="e.g. Thursday · 5:30 PM"
+              />
+            </div>
+          </div>
           <div className="form-field">
             <label htmlFor="ann-content" className="form-label">Message *</label>
             <textarea
@@ -174,17 +320,50 @@ export function AnnouncementsSection({
               required
             />
           </div>
+          <div className="cdash-actions-row" style={{ flexWrap: 'wrap' }}>
+            <label className="btn btn-outline btn-sm">
+              <span>📷 Attach Image</span>
+              <input type="file" accept="image/*" className="sr-only" onChange={handlePhotoUpload} />
+            </label>
+            <label className="btn btn-outline btn-sm">
+              <span>📎 Attach File</span>
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx,.zip,.ppt,.pptx,.txt"
+                className="sr-only"
+                onChange={handleFileUpload}
+              />
+            </label>
+            {form.photoUrl && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setForm((p) => ({ ...p, photoUrl: '' }))}
+              >
+                Remove Image
+              </button>
+            )}
+            {form.fileAttachment && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setForm((p) => ({ ...p, fileAttachment: null }))}
+              >
+                Remove {form.fileAttachment.name}
+              </button>
+            )}
+          </div>
           <label className="cdash-actions-row">
             <input
               type="checkbox"
               checked={form.pinned}
               onChange={(e) => setForm({ ...form, pinned: e.target.checked })}
             />
-            <span>Pin announcement to top</span>
+            <span>Pin this community post</span>
           </label>
           <div className="cdash-actions-row">
             <button type="submit" className="btn btn-primary btn-sm">
-              {editingId ? 'Save Changes' : 'Save Announcement'}
+              {editingId || editingFeedId ? 'Save Changes' : 'Save & Publish'}
             </button>
             <button type="button" className="btn btn-outline btn-sm" onClick={resetForm}>
               Cancel
@@ -193,6 +372,100 @@ export function AnnouncementsSection({
         </form>
       )}
 
+      {/* Shared Home Feed Community Posts */}
+      <div className="card cdash-panel">
+        <h3 style={{ marginTop: 0, marginBottom: '0.75rem' }}>
+          Shared Home Feed Posts ({sortedFeedPosts.length})
+        </h3>
+        {sortedFeedPosts.length === 0 ? (
+          <p className="card-muted">No posts from this community are currently on the Home Feed.</p>
+        ) : (
+          <div className="cdash-list">
+            {sortedFeedPosts.map((post) => (
+              <article key={post.id} className="cdash-item-card">
+                <div className="cdash-item-top">
+                  <div className="cdash-actions-row">
+                    <h4 className="cdash-item-title">{post.title}</h4>
+                    {post.isPinned && <span className="tag badge-warning">📌 Pinned</span>}
+                  </div>
+                  <span className="tag badge-success">{communityUser?.name || post.communityName}</span>
+                </div>
+                <p className="cdash-item-body">{post.content}</p>
+                <div className="cdash-item-top">
+                  <div className="cdash-item-meta">
+                    <span>Published: {post.createdAt}</span>
+                    {post.schedule && <span>Schedule: {post.schedule}</span>}
+                    <span>👍 {post.likesCount || 0} Likes</span>
+                  </div>
+                  <div className="cdash-actions-row">
+                    {onTogglePinCommunityPost && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={!canPublishFeed}
+                        onClick={() => {
+                          const updated = onTogglePinCommunityPost(post.id);
+                          showToast({
+                            type: 'success',
+                            title: updated?.isPinned ? 'Community post pinned' : 'Community post unpinned',
+                            message: `"${post.title}" pin status updated.`,
+                          });
+                        }}
+                      >
+                        {post.isPinned ? 'Unpin' : '📌 Pin'}
+                      </button>
+                    )}
+                    {onUpdateCommunityUpdate && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={!canPublishFeed}
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditingFeedId(post.id);
+                          setForm({
+                            title: post.title || '',
+                            content: post.content || '',
+                            audience: 'All Members',
+                            status: 'Published',
+                            scheduledFor: post.schedule || '',
+                            linkUrl: post.linkUrl || '',
+                            photoUrl: post.photoUrl || '',
+                            fileAttachment: post.fileAttachment || null,
+                            pinned: Boolean(post.isPinned),
+                          });
+                          setShowForm(true);
+                        }}
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {onDeleteCommunityUpdate && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={!canPublishFeed}
+                        onClick={() => {
+                          onDeleteCommunityUpdate(post.id);
+                          showToast({
+                            type: 'info',
+                            title: 'Community post deleted',
+                            message: `Removed "${post.title}" from the Home Feed.`,
+                          });
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Internal Community Notices */}
       <div className="card cdash-panel">
         <div className="cdash-toolbar">
           {['All', 'Published', 'Scheduled', 'Draft'].map((st) => (
@@ -242,12 +515,16 @@ export function AnnouncementsSection({
                       type="button"
                       className="btn btn-outline btn-sm"
                       onClick={() => {
+                        setEditingFeedId(null);
                         setForm({
                           title: ann.title,
                           content: ann.content,
                           audience: ann.audience,
                           status: ann.status,
                           scheduledFor: ann.scheduledFor || '',
+                          linkUrl: ann.linkUrl || '',
+                          photoUrl: ann.photoUrl || '',
+                          fileAttachment: ann.fileAttachment || null,
                           pinned: Boolean(ann.pinned),
                         });
                         setEditingId(ann.id);
@@ -261,6 +538,13 @@ export function AnnouncementsSection({
                       className="btn btn-danger btn-sm"
                       onClick={() => {
                         onDeleteAnnouncement(ann);
+                        if (ann.feedPostId && onDeleteCommunityUpdate) {
+                          try {
+                            onDeleteCommunityUpdate(ann.feedPostId);
+                          } catch {
+                            // Ignore if already deleted
+                          }
+                        }
                         showToast({
                           type: 'info',
                           title: 'Announcement deleted',

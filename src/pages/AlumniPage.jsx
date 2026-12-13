@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { SkeletonCard } from '../components/Skeleton';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { AlumniVerificationBadge } from '../components/AlumniVerificationBadge';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import {
@@ -277,9 +278,12 @@ export function AlumniPage() {
                       className="avatar-thumb"
                     />
                     <div className="profile-card-meta">
-                      <h2 className="card-heading">
-                        <Link to={`/alumni/${person.id}`}>{person.name}</Link>
-                      </h2>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+                        <h2 className="card-heading">
+                          <Link to={`/alumni/${person.id}`}>{person.name}</Link>
+                        </h2>
+                        <AlumniVerificationBadge record={person} compact />
+                      </div>
                       <p className="profile-role">
                         {person.role} · {person.company}
                       </p>

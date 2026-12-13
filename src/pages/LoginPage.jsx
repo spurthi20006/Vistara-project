@@ -19,7 +19,7 @@ export function LoginPage() {
   const emailRef = useRef(null);
   const passwordRef = useRef(null);
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
     const nextErrors = {};
 
@@ -46,13 +46,23 @@ export function LoginPage() {
       return;
     }
 
-    const user = loginAsRole(roleChoice, email);
-    showToast({
-      type: 'success',
-      title: 'Welcome back',
-      message: `Signed in as ${user.name} (${user.roleLabel}).`,
-    });
-    navigate(user.role === 'community' ? '/profile' : '/');
+    try {
+      const user = await loginAsRole(roleChoice, email, password);
+      showToast({
+        type: 'success',
+        title: 'Welcome back',
+        message: `Signed in as ${user.name} (${user.roleLabel}).`,
+      });
+      navigate(user.role === 'community' ? '/profile' : '/');
+    } catch (err) {
+      const message = err?.message || 'Unable to sign in to this account.';
+      setErrors({ account: message });
+      showToast({
+        type: 'error',
+        title: 'Sign in unavailable',
+        message,
+      });
+    }
   };
 
   const errorEntries = Object.entries(errors);
@@ -148,6 +158,9 @@ export function LoginPage() {
 
               <p className="auth-switch-link">
                 New to campus? <Link to="/register">Create a Vistara account</Link>
+              </p>
+              <p className="auth-switch-link" style={{ fontSize: '0.85rem' }}>
+                Campus administrator? <Link to="/admin/login">Admin Login</Link>
               </p>
         </div>
       </div>
