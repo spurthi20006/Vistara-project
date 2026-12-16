@@ -94,10 +94,9 @@ export function CommunityRequestDecisionModal({
                   <strong>{request.communityName}</strong> in the student Communities directory.
                 </li>
                 <li>
-                  Assign <strong>{request.requesterName}</strong> (user ID:{' '}
-                  <code>{request.requesterUserId}</code>) as the{' '}
-                  <strong>Initial Community Manager</strong> without modifying their personal
-                  student account.
+                  Keep the requesting student account separate from the dedicated Community
+                  account. Only an authenticated <strong>COMMUNITY</strong> account can access the
+                  Community Dashboard.
                 </li>
                 <li>
                   Activate the separate dedicated community account (<code>{request.communityEmail}</code>

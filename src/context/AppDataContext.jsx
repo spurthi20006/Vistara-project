@@ -1,17 +1,65 @@
 import { createContext, useContext, useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import {
-  createNotificationRecord,
-  buildInitialNotificationsForUser,
-} from '../utils/notifications';
+import { NotificationProvider } from './NotificationContext';
+import { ConnectionProvider } from './ConnectionContext';
 import {
   ADMIN_STORAGE_KEY,
   generateSaltHex,
-  getEnvDevAdminRecord,
   hashAdminPassword,
   sanitizeAdminSession,
   verifyAdminPassword,
 } from '../utils/adminAuth';
+import {
+  supabase,
+  isSupabaseConfigured,
+  requireSupabase,
+} from '../services/supabaseClient';
+import { apiClient, setUnauthorizedHandler } from '../services/apiClient';
+import { mapCurrentUserFromBackend } from '../utils/userSessionMapper';
+import {
+  updateStudentProfile as updateStudentProfileApi,
+  updateAlumniProfile as updateAlumniProfileApi,
+  addStudentCertificate as addStudentCertificateApi,
+  deleteStudentCertificate as deleteStudentCertificateApi,
+  addStudentExperience as addStudentExperienceApi,
+  deleteStudentExperience as deleteStudentExperienceApi,
+  buildStudentUpdateRequest,
+  buildAlumniUpdateRequest,
+  buildCreateCertificateRequest,
+  buildCreateExperienceRequest,
+} from '../services/profileService';
+import {
+  listProjects as listProjectsApi,
+  getProjectDetails as getProjectDetailsApi,
+  createProject as createProjectApi,
+  updateProject as updateProjectApi,
+  deleteProject as deleteProjectApi,
+  toggleProjectLike as toggleProjectLikeApi,
+  upsertProjectAlumniSupport as upsertProjectAlumniSupportApi,
+  removeProjectAlumniSupport as removeProjectAlumniSupportApi,
+} from '../services/projectService';
+import {
+  listQuestions as listQuestionsApi,
+  createQuestion as createQuestionApi,
+  addQuestionAnswer as addQuestionAnswerApi,
+  toggleQuestionUpvote as toggleQuestionUpvoteApi,
+  deleteQuestion as deleteQuestionApi,
+  updateQuestion as updateQuestionApi,
+  deleteQuestionAnswer as deleteQuestionAnswerApi,
+  buildQuestionQueryParams,
+} from '../services/questionService';
+import {
+  listHackathons as listHackathonsApi,
+  getHackathonDetails as getHackathonDetailsApi,
+  listTeamPosts as listTeamPostsApi,
+  listMyTeamPosts as listMyTeamPostsApi,
+  listMyJoinRequests as listMyJoinRequestsApi,
+  createTeamPost as createTeamPostApi,
+  requestToJoin as requestToJoinApi,
+  listTeamJoinRequests as listTeamJoinRequestsApi,
+  reviewJoinRequest as reviewJoinRequestApi,
+  closeTeamPost as closeTeamPostApi,
+} from '../services/hackathonService';
 import {
   ADMIN_ACTIVITY_STORAGE_KEY,
   COMMUNITIES_STORAGE_KEY,
@@ -25,14 +73,11 @@ import {
 import { VERIFICATION_STATUS } from '../utils/studentVerification';
 import { ALUMNI_VERIFICATION_STATUS } from '../utils/alumniVerification';
 import {
-  COMMUNITY_REQUESTS_STORAGE_KEY,
-  COMMUNITY_CREDENTIALS_STORAGE_KEY,
   COMMUNITY_REQUEST_STATUS,
   sanitizeCommunityRequest,
   validateCommunityRequestForm,
   canManageCommunity,
 } from '../utils/communityRequests';
-import { createInitialCommunityDashboardState } from '../data/communityDashboardSeed';
 import {
   normalizeHttpUrl,
   validateLinkedInUrl,
@@ -42,14 +87,10 @@ import {
   validateResumeFile,
 } from '../utils/professionalLinks';
 import {
-  OFFICIAL_ANNOUNCEMENTS_STORAGE_KEY,
-  COMMUNITY_UPDATES_STORAGE_KEY,
   FEED_POST_TYPES,
-  INITIAL_OFFICIAL_ANNOUNCEMENTS,
   normalizeTargetAudience,
   normalizeTargetBranches,
   formatAnnouncementAudienceSummary,
-  resolveAnnouncementNotificationRecipients,
   canUserPublishCommunityPost,
   canUserEditPost,
   canUserDeletePost,
@@ -63,12 +104,6 @@ import {
   INITIAL_ALUMNI,
   INITIAL_STUDENTS,
   INITIAL_COMMUNITIES,
-  INITIAL_COMMUNITY_UPDATES,
-  INITIAL_ALUMNI_POSTS,
-  INITIAL_PROJECTS,
-  INITIAL_QUESTIONS,
-  INITIAL_HACKATHONS,
-  INITIAL_HACKATHON_APPLICATIONS,
 } from '../data/mockData';
 
 export function canViewScopedPost({
@@ -83,7 +118,6 @@ export function canViewScopedPost({
 }) {
   if (!visibility || visibility === 'public') return true;
   if (!currentUser) return false;
-  if (currentUser.role === 'coordinator') return true;
 
   let resolvedOwnerId = ownerId;
   if (!resolvedOwnerId && (leadEmail || leadName)) {
@@ -108,7 +142,10 @@ export function canViewScopedPost({
   }
 
   if (visibility === 'connections') {
-    return Boolean(resolvedOwnerId && peers[resolvedOwnerId] === 'connected');
+    return Boolean(
+      resolvedOwnerId &&
+        String(peers[resolvedOwnerId] || '').toUpperCase() === 'CONNECTED'
+    );
   }
 
   if (visibility === 'department') {
@@ -157,158 +194,13 @@ export function isApplicationOwner(app, user) {
 
 const AppDataContext = createContext(null);
 
-const INITIAL_PEERS_BY_USER = {
-  'stu-kabir-sharma': {
-    'stu-devansh-verma': 'connected',
-    'alm-aarav-mehta': 'connected',
-    'stu-meera-iyer': 'incoming',
-    'stu-zoya-khan': 'incoming',
-  },
-  'alm-aarav-mehta': {
-    'stu-kabir-sharma': 'connected',
-    'stu-meera-iyer': 'incoming',
-    'stu-rahul-verma': 'incoming',
-  },
-  'stu-meera-iyer': {
-    'stu-kabir-sharma': 'pending',
-    'alm-aarav-mehta': 'pending',
-  },
-  'stu-zoya-khan': {
-    'stu-kabir-sharma': 'pending',
-  },
-  'stu-rahul-verma': {
-    'alm-aarav-mehta': 'pending',
-  },
-  'coord-dr-kavita-rao': {
-    'stu-kabir-sharma': 'connected',
-  },
-};
-
-const INITIAL_MESSAGES_BY_THREAD = {
-  'alm-aarav-mehta__stu-kabir-sharma': [
-    {
-      id: 'msg-101',
-      senderId: 'stu-kabir-sharma',
-      senderName: 'Kabir Sharma',
-      senderRole: 'student',
-      text: 'Hi Aarav! I am working on our campus transit API and wanted your advice on structuring WebSocket updates cleanly.',
-      createdAt: '2026-11-26 17:40',
-    },
-    {
-      id: 'msg-102',
-      senderId: 'alm-aarav-mehta',
-      senderName: 'Aarav Mehta',
-      senderRole: 'alumni',
-      text: 'Hey Kabir! Happy to help. Keep your WebSocket fan-out decoupled from DB writes using a lightweight pub/sub channel—let me know when you want a quick architecture review.',
-      createdAt: '2026-11-26 18:05',
-    },
-  ],
-};
-
-const DEFAULT_MEMBER_PROFILES = {
-  student: {
-    id: 'stu-kabir-sharma',
-    name: 'Kabir Sharma',
-    email: 'kabir.sharma@vistara.edu.in',
-    role: 'student',
-    roleLabel: 'Student',
-    usn: '1IP22CS042',
-    department: 'Computer Science & Engineering',
-    yearOrBatch: '4th Year B.E',
-    githubUrl: 'https://github.com/kabir-sharma-dev',
-    linkedinUrl: 'https://www.linkedin.com/in/kabir-sharma-biet',
-    resumeUrl: '',
-    resumeName: '',
-    resumeSize: 0,
-    portfolioUrl: 'https://kabirsharma.dev',
-    skills: ['React', 'Node.js', 'WebSockets', 'Docker'],
-    interests: ['Developer Tooling', 'Campus Transit Systems', 'Hackathons'],
-    lookingForTeam: true,
-    preferredTrack: 'Campus Sustainability',
-    teammateDeadline: '2026-12-31',
-    teammateNote: 'Looking for a frontend/UI or embedded hardware teammate for upcoming campus buildathons.',
-    teammateVisibility: 'public',
-    teammateDepartments: [],
-    bio: 'Building real-time campus shuttle telemetry and organizing weekly peer code reviews for first-year students.',
-    certificates: [
-      {
-        id: 'cert-1',
-        title: 'AWS Certified Solutions Architect - Associate',
-        issuer: 'Amazon Web Services',
-        url: 'https://aws.amazon.com/verification/1IP22CS042-AWS',
-        issueDate: 'October 2026',
-      },
-      {
-        id: 'cert-2',
-        title: 'Meta Frontend Developer Professional Certificate',
-        issuer: 'Coursera / Meta',
-        url: 'https://coursera.org/verify/META-KABIR-2026',
-        issueDate: 'July 2026',
-      },
-    ],
-    experiences: [
-      {
-        id: 'exp-1',
-        role: 'Backend Engineering Intern',
-        company: 'BIET Transit Labs',
-        duration: 'June 2026 - August 2026',
-        description: 'Engineered real-time GPS ingest service for 20+ campus electric shuttles using Node.js and Redis, cutting dispatch delay by 40%.',
-      },
-      {
-        id: 'exp-2',
-        role: 'Technical Lead & Open Source Mentor',
-        company: 'Campus Systems & Cloud Guild',
-        duration: 'August 2025 - Present',
-        description: 'Conduct weekly peer code reviews and mentor 40+ first-year students on containerization, WebSockets, and Git workflows.',
-      },
-    ],
-    updatedAt: '2026-11-18',
-  },
-  alumni: {
-    id: 'alm-aarav-mehta',
-    name: 'Aarav Mehta',
-    email: 'aarav.mehta@vistara.edu.in',
-    role: 'alumni',
-    roleLabel: 'Alumni Mentor',
-    jobRole: 'Senior Backend Engineer',
-    company: 'Razorpay',
-    location: 'Bengaluru, Karnataka',
-    avatar: '/images/avatar-1.webp',
-    usn: '1IP16CS014',
-    department: 'Computer Science & Engineering',
-    yearOrBatch: 'Class of 2020',
-    graduationYear: '2020',
-    linkedinUrl: 'https://www.linkedin.com/in/aarav-mehta-vistara',
-    githubUrl: 'https://github.com/aarav-mehta-vistara',
-    portfolioUrl: 'https://aaravmehta.dev',
-    skills: ['Distributed Systems', 'Go', 'PostgreSQL', 'Kubernetes'],
-    mentorshipTopics: ['System Design Reviews', 'Backend Internships', 'Open Source Maintainer Prep'],
-    bio: 'Designs high-throughput payment settlement pipelines and mentors final-year undergraduates on system design interviews.',
-    updatedAt: '2026-11-18',
-  },
-  community: {
-    id: 'com-systems-guild',
-    name: 'Systems & Cloud Guild',
-    email: 'systems.guild@vistara.edu.in',
-    role: 'community',
-    roleLabel: 'Community',
-    category: 'Engineering',
-    department: 'Computer Science & Engineering',
-    yearOrBatch: 'Campus Community',
-    location: 'Academic Block B, Lab 3',
-    meetingSchedule: 'Thursdays, 5:30 PM - Academic Block B, Lab 3',
-    githubUrl: 'https://github.com/vistara-systems-guild',
-    linkedinUrl: '',
-    portfolioUrl: 'https://vistara.edu.in/communities/com-systems-guild',
-    skills: ['Linux', 'Docker', 'Kubernetes', 'Distributed Systems', 'Go'],
-    interests: ['Workshops', 'Open Source', 'Hackathons'],
-    bio: 'Hands-on sessions covering Linux internals, container orchestration, distributed caching, and resilient API design.',
-    updatedAt: '2026-11-18',
-  },
-};
-
 export function AppDataProvider({ children }) {
-  const [currentUser, setCurrentUser] = useLocalStorage('vistara-current-user', null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authSession, setAuthSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const hydratingPromiseRef = useRef(null);
+  const hydratingTokenRef = useRef('');
+  const authFlowInProgressRef = useRef(false);
   const [adminAccounts, setAdminAccounts] = useLocalStorage(ADMIN_STORAGE_KEY, []);
   const [alumni, setAlumni] = useLocalStorage('vistara-alumni-v1', INITIAL_ALUMNI);
   const [students, setStudents] = useLocalStorage('vistara-students-v1', INITIAL_STUDENTS);
@@ -316,765 +208,787 @@ export function AppDataProvider({ children }) {
     COMMUNITIES_STORAGE_KEY,
     INITIAL_COMMUNITIES
   );
-  const [communityRequests, setCommunityRequests] = useLocalStorage(
-    COMMUNITY_REQUESTS_STORAGE_KEY,
-    []
-  );
-  const [communityCredentials, setCommunityCredentials] = useLocalStorage(
-    COMMUNITY_CREDENTIALS_STORAGE_KEY,
-    {}
-  );
+  const [communityRequests, setCommunityRequests] = useState([]);
+  const [, setCommunityCredentials] = useState({});
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem('vistara-community-requests-v1');
+    window.localStorage.removeItem('vistara-community-credentials-v1');
+    window.localStorage.removeItem('vistara-community-dashboard-v1');
+    window.localStorage.removeItem('vistara-messages-by-thread');
+  }, []);
   const [adminActivityLogs, setAdminActivityLogs] = useLocalStorage(
     ADMIN_ACTIVITY_STORAGE_KEY,
     []
   );
-  const [officialAnnouncements, setOfficialAnnouncements] = useLocalStorage(
-    OFFICIAL_ANNOUNCEMENTS_STORAGE_KEY,
-    INITIAL_OFFICIAL_ANNOUNCEMENTS
-  );
-  const [communityUpdates, setCommunityUpdates] = useLocalStorage(
-    COMMUNITY_UPDATES_STORAGE_KEY,
-    INITIAL_COMMUNITY_UPDATES
-  );
-  const [alumniPosts, setAlumniPosts] = useLocalStorage('vistara-alumni-posts', INITIAL_ALUMNI_POSTS);
-  const [projects, setProjects] = useLocalStorage('vistara-projects-v1', INITIAL_PROJECTS);
-  const [questions, setQuestions] = useState(INITIAL_QUESTIONS);
-  const [hackathons] = useState(INITIAL_HACKATHONS);
-  const [applications, setApplications] = useState(INITIAL_HACKATHON_APPLICATIONS);
-  const [peersByUser, setPeersByUser] = useLocalStorage('vistara-peers-by-user', INITIAL_PEERS_BY_USER);
-  const [messagesByThread, setMessagesByThread] = useLocalStorage(
-    'vistara-messages-by-thread',
-    INITIAL_MESSAGES_BY_THREAD
-  );
-  const [notificationsByUser, setNotificationsByUser] = useLocalStorage(
-    'vistara-notifications-by-user-v1',
-    {}
-  );
-
+  const [officialAnnouncements, setOfficialAnnouncements] = useState([]);
+  const [communityUpdates, setCommunityUpdates] = useState([]);
+  const [alumniPosts, setAlumniPosts] = useState([]);
+  const [projects, setProjects] = useState([]);
+  const [projectLoading, setProjectLoading] = useState(false);
+  const [projectError, setProjectError] = useState('');
+  const [questions, setQuestions] = useState([]);
+  const [questionLoading, setQuestionLoading] = useState(false);
+  const [questionError, setQuestionError] = useState('');
+  const [questionPage, setQuestionPage] = useState({
+    page: 0,
+    size: 10,
+    totalElements: 0,
+    totalPages: 0,
+  });
+  const questionRequestSequenceRef = useRef(0);
+  const questionRequestRef = useRef(null);
+  const [hackathons, setHackathons] = useState([]);
+  const [hackathonLoading, setHackathonLoading] = useState(false);
+  const [hackathonError, setHackathonError] = useState('');
+  const [teamPosts, setTeamPosts] = useState([]);
+  const [myTeamPosts, setMyTeamPosts] = useState([]);
+  const [myJoinRequests, setMyJoinRequests] = useState([]);
+  const [teamPostPage, setTeamPostPage] = useState({
+    page: 0,
+    size: 20,
+    totalElements: 0,
+    totalPages: 0,
+  });
+  const hackathonRequestSequenceRef = useRef(0);
+  const hackathonDataUserKeyRef = useRef('');
   const communitiesRef = useRef(communities);
   communitiesRef.current = communities;
   const communityRequestsRef = useRef(communityRequests);
   communityRequestsRef.current = communityRequests;
-  const communityCredentialsRef = useRef(communityCredentials);
-  communityCredentialsRef.current = communityCredentials;
   const officialAnnouncementsRef = useRef(officialAnnouncements);
   officialAnnouncementsRef.current = officialAnnouncements;
   const communityUpdatesRef = useRef(communityUpdates);
   communityUpdatesRef.current = communityUpdates;
-  const hackathonsRef = useRef(hackathons);
-  hackathonsRef.current = hackathons;
   const studentsRef = useRef(students);
   studentsRef.current = students;
   const alumniRef = useRef(alumni);
   alumniRef.current = alumni;
-  const projectsRef = useRef(projects);
-  projectsRef.current = projects;
   const alumniPostsRef = useRef(alumniPosts);
   alumniPostsRef.current = alumniPosts;
-  const questionsRef = useRef(questions);
-  questionsRef.current = questions;
-  const peersByUserRef = useRef(peersByUser);
-  peersByUserRef.current = peersByUser;
-  const messagesByThreadRef = useRef(messagesByThread);
-  messagesByThreadRef.current = messagesByThread;
   const adminAccountsRef = useRef(adminAccounts);
   adminAccountsRef.current = adminAccounts;
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
 
-  useEffect(() => {
-    const devAdmin = getEnvDevAdminRecord();
-    if (!devAdmin) return;
-    setAdminAccounts((prev) => {
-      const safeList = Array.isArray(prev) ? prev : [];
-      const existing = safeList.find((acc) => acc.id === devAdmin.id);
-      if (existing) {
-        if (
-          existing.passwordSalt === devAdmin.passwordSalt &&
-          existing.passwordHash === devAdmin.passwordHash &&
-          existing.role === 'admin'
-        ) {
-          return prev;
-        }
-        return safeList.map((acc) =>
-          acc.id === devAdmin.id
-            ? {
-                ...devAdmin,
-                ...acc,
-                email: devAdmin.email,
-                passwordSalt: devAdmin.passwordSalt,
-                passwordHash: devAdmin.passwordHash,
-                role: 'admin',
-              }
-            : acc
-        );
-      }
-      const filtered = safeList.filter((acc) => acc.email !== devAdmin.email);
-      return [{ ...devAdmin, accountStatus: ACCOUNT_STATUS.ACTIVE }, ...filtered];
-    });
-  }, [setAdminAccounts]);
+  const hydrateUserFromBackend = useCallback(async (sessionOverride = null) => {
+    let activeSession = sessionOverride;
+    if (!activeSession && isSupabaseConfigured() && supabase) {
+      const { data } = await supabase.auth.getSession();
+      activeSession = data?.session || null;
+    }
 
-  const findMemberProfile = useCallback((memberId, memberName = '') => {
-    const all = [
-      ...(alumniRef.current || []),
-      ...(studentsRef.current || []),
-      ...(communitiesRef.current || []),
-    ];
-    return all.find(
-      (m) =>
-        (memberId && m.id === memberId) ||
-        (memberName && m.name && m.name.toLowerCase() === memberName.toLowerCase())
-    );
+    const accessToken = activeSession?.access_token;
+    if (!accessToken) {
+      setAuthSession(null);
+      setCurrentUser(null);
+      return null;
+    }
+
+    if (hydratingPromiseRef.current && hydratingTokenRef.current === accessToken) {
+      return hydratingPromiseRef.current;
+    }
+
+    hydratingTokenRef.current = accessToken;
+    const promise = (async () => {
+      try {
+        const me = await apiClient.get('/users/me', {
+          accessToken,
+          skipUnauthorizedHandler: true,
+        });
+        const mapped = mapCurrentUserFromBackend(me);
+        if (!mapped) {
+          throw new Error('Backend returned an invalid application user profile.');
+        }
+        setAuthSession(activeSession);
+        setCurrentUser(mapped);
+        return mapped;
+      } finally {
+        if (hydratingTokenRef.current === accessToken) {
+          hydratingPromiseRef.current = null;
+          hydratingTokenRef.current = '';
+        }
+      }
+    })();
+
+    hydratingPromiseRef.current = promise;
+    return promise;
   }, []);
 
-  const ensureUserNotificationList = useCallback((map, userId) => {
-    if (!userId) return [];
-    if (Array.isArray(map?.[userId])) return map[userId];
-    const member = findMemberProfile(userId);
-    if (!member) return [];
-    const roleHint =
-      member.role === 'community' || member.meetingSchedule !== undefined || member.membersCount !== undefined
-        ? 'community'
-        : member.graduationYear !== undefined || member.company !== undefined
-        ? 'alumni'
-        : 'student';
-    return buildInitialNotificationsForUser(
-      {
-        ...member,
-        role:
-          member.role === 'student' || member.role === 'alumni' || member.role === 'community'
-            ? member.role
-            : roleHint,
-      },
-      {
-        alumni: alumniRef.current || [],
-        students: studentsRef.current || [],
-        alumniPosts: alumniPostsRef.current || [],
-        projects: projectsRef.current || [],
-        hackathons: hackathonsRef.current || [],
-        communityUpdates: communityUpdatesRef.current || [],
-        peersByUser: peersByUserRef.current || {},
-        messagesByThread: messagesByThreadRef.current || {},
-      }
-    );
-  }, [findMemberProfile]);
+  const refreshCurrentUser = useCallback(async () => {
+    return hydrateUserFromBackend(null);
+  }, [hydrateUserFromBackend]);
 
   useEffect(() => {
-    if (!currentUser?.id || currentUser.role === 'admin') return;
-    setNotificationsByUser((prev) => {
-      const safePrev = prev && typeof prev === 'object' ? prev : {};
-      const existing = safePrev[currentUser.id];
-      const needsCommunitySeed =
-        currentUser.role === 'community' &&
-        (!Array.isArray(existing) ||
-          (existing.length === 0 &&
-            (() => {
-              try {
-                return window.localStorage.getItem(`vistara-com-notifs-${currentUser.id}`) !== '1';
-              } catch {
-                return true;
-              }
-            })()) ||
-          existing.some(
-            (n) =>
-              n.communityId !== currentUser.id &&
-              !String(n.id || '').startsWith(`init-com-${currentUser.id}`)
-          ));
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem('vistara-current-user');
+        window.localStorage.removeItem('vistara-projects-v1');
+      }
+    } catch {
+      // Ignore storage cleanup errors
+    }
 
-      if (Array.isArray(existing) && !needsCommunitySeed) return prev;
-
-      if (currentUser.role === 'community') {
+    setUnauthorizedHandler(async () => {
+      setCurrentUser(null);
+      setAuthSession(null);
+      if (supabase) {
         try {
-          window.localStorage.setItem(`vistara-com-notifs-${currentUser.id}`, '1');
+          await supabase.auth.signOut({ scope: 'local' });
         } catch {
-          // Ignore storage quota errors
+          // Ignore signOut errors during 401 cleanup
         }
       }
-
-      return {
-        ...safePrev,
-        [currentUser.id]: buildInitialNotificationsForUser(currentUser, {
-          alumni: alumniRef.current || [],
-          students: studentsRef.current || [],
-          alumniPosts: alumniPostsRef.current || [],
-          projects: projectsRef.current || [],
-          hackathons: hackathonsRef.current || [],
-          communityUpdates: communityUpdatesRef.current || [],
-          peersByUser: peersByUserRef.current || {},
-          messagesByThread: messagesByThreadRef.current || {},
-        }),
-      };
     });
-  }, [currentUser, setNotificationsByUser]);
+
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, []);
 
   useEffect(() => {
-    try {
-      if (window.localStorage.getItem('vistara-incoming-requests-v1') === '1') return;
-      window.localStorage.setItem('vistara-incoming-requests-v1', '1');
-    } catch {
-      return;
+    if (!isSupabaseConfigured() || !supabase) {
+      setAuthSession(null);
+      setCurrentUser(null);
+      setAuthLoading(false);
+      return undefined;
     }
 
-    setPeersByUser((prev) => {
-      const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-      let changed = false;
-      Object.entries(INITIAL_PEERS_BY_USER).forEach(([uid, seedMap]) => {
-        const currentMap = safePrev[uid] ? { ...safePrev[uid] } : {};
-        Object.entries(seedMap).forEach(([peerId, status]) => {
-          if (!currentMap[peerId]) {
-            currentMap[peerId] = status;
-            changed = true;
-          }
-        });
-        safePrev[uid] = currentMap;
-      });
-      return changed ? safePrev : prev;
-    });
+    let cancelled = false;
+    let initialStartupDone = false;
 
-    setNotificationsByUser((prev) => {
-      const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-      let changed = false;
-      Object.entries(INITIAL_PEERS_BY_USER).forEach(([uid, seedMap]) => {
-        const existingList = Array.isArray(safePrev[uid]) ? safePrev[uid] : null;
-        if (!existingList) return;
-        const incomingNotifs = [];
-        Object.entries(seedMap).forEach(([peerId, status]) => {
-          if (status !== 'incoming') return;
-          const alreadyExists = existingList.some(
-            (n) => n.type === 'connection_request' && n.actorId === peerId
-          );
-          if (alreadyExists) return;
-          const peer = findMemberProfile(peerId);
-          if (!peer) return;
-          const isAlm = peer.graduationYear !== undefined || peer.company !== undefined;
-          incomingNotifs.push(
-            createNotificationRecord({
-              id: `init-req-${uid}-${peer.id}`,
-              type: 'connection_request',
-              title: 'New connection request',
-              description: `${peer.name} wants to connect with you on Vistara.`,
-              timestamp: '2026-12-03',
-              actorId: peer.id,
-              actorName: peer.name,
-              actorRole: isAlm ? `${peer.role} at ${peer.company}` : `${peer.year} Student`,
-              actorAvatar: peer.avatar || '',
-              targetUrl: isAlm ? `/alumni/${peer.id}` : `/students/${peer.id}`,
-              read: false,
-            })
-          );
-        });
-        if (incomingNotifs.length > 0) {
-          safePrev[uid] = [...incomingNotifs, ...existingList];
-          changed = true;
+    const restoreSession = async () => {
+      try {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
+        if (cancelled) return;
+
+        if (error || !session?.access_token) {
+          setAuthSession(null);
+          setCurrentUser(null);
+          return;
+        }
+
+        setAuthSession(session);
+        try {
+          await hydrateUserFromBackend(session);
+        } catch (err) {
+          if (cancelled) return;
+          setCurrentUser(null);
+          if (err?.status === 401) {
+            setAuthSession(null);
+            try {
+              await supabase.auth.signOut();
+            } catch {
+              // Ignore signOut errors
+            }
+          }
+        }
+      } finally {
+        initialStartupDone = true;
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    };
+
+    restoreSession();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
+
+      if (event === 'INITIAL_SESSION' && !initialStartupDone) {
+        return;
+      }
+
+      if (event === 'SIGNED_OUT' || !session?.access_token) {
+        setAuthSession(null);
+        setCurrentUser(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthSession(session);
+
+      if (authFlowInProgressRef.current) {
+        return;
+      }
+
+      if (
+        event === 'TOKEN_REFRESHED' &&
+        currentUserRef.current &&
+        currentUserRef.current.supabaseUserId === session.user?.id
+      ) {
+        return;
+      }
+
+      hydrateUserFromBackend(session).catch((err) => {
+        if (cancelled) return;
+        setCurrentUser(null);
+        if (err?.status === 401) {
+          setAuthSession(null);
+          supabase.auth.signOut().catch(() => {});
         }
       });
-      return changed ? safePrev : prev;
     });
-  }, [findMemberProfile, setPeersByUser, setNotificationsByUser]);
+
+    return () => {
+      cancelled = true;
+      subscription?.unsubscribe();
+    };
+  }, [hydrateUserFromBackend]);
+
+  const refreshProjects = useCallback(async () => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || !['student', 'alumni'].includes(activeUser.role)) {
+      setProjects([]);
+      setProjectLoading(false);
+      setProjectError('');
+      return [];
+    }
+    setProjectLoading(true);
+    setProjectError('');
+    try {
+      const page = await listProjectsApi({
+        page: 0,
+        size: 100,
+        currentUserId: activeUser.id,
+      });
+      const items = Array.isArray(page?.content) ? page.content : [];
+      setProjects(items);
+      return items;
+    } catch (error) {
+      const message =
+        error?.message || 'Unable to load projects from the Vistara backend.';
+      setProjectError(message);
+      return null;
+    } finally {
+      setProjectLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    try {
-      if (window.localStorage.getItem('vistara-project-notifs-v1') === '1') return;
-      window.localStorage.setItem('vistara-project-notifs-v1', '1');
-    } catch {
-      return;
+    if (authLoading) return;
+    refreshProjects();
+  }, [authLoading, currentUser?.id, currentUser?.role, refreshProjects]);
+
+  const refreshHackathons = useCallback(async (filters = {}) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      hackathonRequestSequenceRef.current += 1;
+      hackathonDataUserKeyRef.current = '';
+      setHackathons([]);
+      setTeamPosts([]);
+      setMyTeamPosts([]);
+      setMyJoinRequests([]);
+      setTeamPostPage({ page: 0, size: 20, totalElements: 0, totalPages: 0 });
+      setHackathonLoading(false);
+      setHackathonError('');
+      return [];
     }
 
-    setNotificationsByUser((prev) => {
-      const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-      let changed = false;
-      Object.keys(safePrev).forEach((uid) => {
-        const existingList = Array.isArray(safePrev[uid]) ? safePrev[uid] : null;
-        if (!existingList) return;
-        const member = findMemberProfile(uid);
-        const userObj =
-          currentUserRef.current?.id === uid
-            ? currentUserRef.current
-            : member
-            ? {
-                ...member,
-                role:
-                  member.role === 'student' || member.role === 'alumni'
-                    ? member.role
-                    : member.graduationYear !== undefined || member.company !== undefined
-                    ? 'alumni'
-                    : 'student',
-              }
-            : null;
-        if (!userObj) return;
-        const rebuilt = buildInitialNotificationsForUser(userObj, {
-          alumni: alumniRef.current || [],
-          students: studentsRef.current || [],
-          alumniPosts: alumniPostsRef.current || [],
-          projects: projectsRef.current || [],
-          hackathons: hackathonsRef.current || [],
-          communityUpdates: communityUpdatesRef.current || [],
-          peersByUser: peersByUserRef.current || {},
-          messagesByThread: messagesByThreadRef.current || {},
+    const activeUserKey = `${activeUser.id}:${activeUser.role}`;
+    if (hackathonDataUserKeyRef.current !== activeUserKey) {
+      hackathonDataUserKeyRef.current = activeUserKey;
+      setHackathons([]);
+      setTeamPosts([]);
+      setMyTeamPosts([]);
+      setMyJoinRequests([]);
+    }
+
+    const requestId = ++hackathonRequestSequenceRef.current;
+    setHackathonLoading(true);
+    setHackathonError('');
+    try {
+      const filtersWithDefaults = { page: 0, size: 20, ...filters };
+      const [events, discoverablePage, ownedPage, requestPage] = await Promise.all([
+        listHackathonsApi(activeUser.role),
+        listTeamPostsApi(activeUser.role, filtersWithDefaults),
+        listMyTeamPostsApi(activeUser.role, { page: 0, size: 100 }),
+        listMyJoinRequestsApi(activeUser.role, { page: 0, size: 100 }),
+      ]);
+      if (
+        requestId === hackathonRequestSequenceRef.current
+        && currentUserRef.current?.id === activeUser.id
+      ) {
+        setHackathons(events);
+        setTeamPosts(discoverablePage.content);
+        setTeamPostPage({
+          page: discoverablePage.page,
+          size: discoverablePage.size,
+          totalElements: discoverablePage.totalElements,
+          totalPages: discoverablePage.totalPages,
         });
-        const existingIds = new Set(existingList.map((n) => n.id));
-        const missingProjectNotifs = rebuilt.filter(
-          (n) => String(n.id || '').startsWith('init-proj-showcase-') && !existingIds.has(n.id)
-        );
-        if (missingProjectNotifs.length > 0) {
-          safePrev[uid] = [...missingProjectNotifs, ...existingList].sort((a, b) =>
-            String(b.timestamp).localeCompare(String(a.timestamp))
-          );
-          changed = true;
+        setMyTeamPosts(ownedPage.content);
+        setMyJoinRequests(requestPage.content);
+      }
+      return events;
+    } catch (error) {
+      if (requestId === hackathonRequestSequenceRef.current) {
+        setHackathonError(error?.message || 'Unable to load Hackathons from the Vistara backend.');
+      }
+      return null;
+    } finally {
+      if (requestId === hackathonRequestSequenceRef.current) {
+        setHackathonLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authLoading) return;
+    refreshHackathons();
+  }, [authLoading, currentUser?.id, currentUser?.role, refreshHackathons]);
+
+  const refreshQuestions = useCallback(async (params = {}) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser) {
+      questionRequestSequenceRef.current += 1;
+      questionRequestRef.current = null;
+      setQuestions([]);
+      setQuestionLoading(false);
+      setQuestionError('');
+      setQuestionPage({ page: 0, size: 10, totalElements: 0, totalPages: 0 });
+      return [];
+    }
+    const query = buildQuestionQueryParams({ page: 0, size: 10, ...params });
+    const requestKey = JSON.stringify({ userId: activeUser.id, query });
+    if (questionRequestRef.current?.key === requestKey) {
+      return questionRequestRef.current.promise;
+    }
+    const requestId = ++questionRequestSequenceRef.current;
+    setQuestionLoading(true);
+    setQuestionError('');
+    const promise = (async () => {
+      try {
+        const page = await listQuestionsApi(query);
+        const items = Array.isArray(page?.content) ? page.content : [];
+        if (
+          requestId === questionRequestSequenceRef.current
+          && currentUserRef.current?.id === activeUser.id
+        ) {
+          setQuestions(items);
+          setQuestionPage({
+            page: Number(page?.page || 0),
+            size: Number(page?.size || query.size),
+            totalElements: Number(page?.totalElements || 0),
+            totalPages: Number(page?.totalPages || 0),
+          });
         }
-      });
-      return changed ? safePrev : prev;
-    });
-  }, [findMemberProfile, setNotificationsByUser]);
-
-  const appendNotifications = useCallback(
-    (recipientIds, payload) => {
-      const isHackOrCommunity =
-        payload?.type === 'hackathon_event' ||
-        String(payload?.targetUrl || '').startsWith('/hackathons') ||
-        String(payload?.targetUrl || '').startsWith('/communities');
-      const alumniIdSet = new Set((alumniRef.current || []).map((a) => a.id));
-
-      const ids = Array.from(
-        new Set((Array.isArray(recipientIds) ? recipientIds : [recipientIds]).filter(Boolean))
-      ).filter((id) => {
-        if (id === 'guest' || id === currentUserRef.current?.id) return false;
-        if (isHackOrCommunity && (alumniIdSet.has(id) || String(id).startsWith('alm-'))) {
-          return false;
+        return items;
+      } catch (error) {
+        if (requestId === questionRequestSequenceRef.current) {
+          setQuestionError(error?.message || 'Unable to load questions from the Vistara backend.');
         }
-        return true;
-      });
-      if (ids.length === 0) return;
-
-      const actor = currentUserRef.current;
-      const record = createNotificationRecord({
-        actorId: actor?.id || '',
-        actorName: actor?.name || payload.actorName || 'Vistara Member',
-        actorRole: actor?.roleLabel || payload.actorRole || '',
-        actorAvatar: actor?.avatar || payload.actorAvatar || '',
-        ...payload,
-        read: false,
-      });
-
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-        ids.forEach((uid) => {
-          const existing = ensureUserNotificationList(safePrev, uid);
-          safePrev[uid] = [record, ...existing];
-        });
-        return safePrev;
-      });
-    },
-    [ensureUserNotificationList, setNotificationsByUser]
-  );
-
-  const loginAsRole = useCallback(
-    async (roleKey, customEmail, password = '') => {
-      const safeRole =
-        roleKey === 'alumni' ? 'alumni' : roleKey === 'community' ? 'community' : 'student';
-      const preset = DEFAULT_MEMBER_PROFILES[safeRole] || DEFAULT_MEMBER_PROFILES.student;
-      const rolePool =
-        safeRole === 'student'
-          ? studentsRef.current || []
-          : safeRole === 'alumni'
-          ? alumniRef.current || []
-          : communitiesRef.current || [];
-
-      const trimmedCustomEmail = String(customEmail || '').trim().toLowerCase();
-      const emailMatchedRecord = trimmedCustomEmail
-        ? rolePool.find(
-            (rec) => rec?.email && String(rec.email).trim().toLowerCase() === trimmedCustomEmail
-          )
-        : null;
-
-      if (safeRole === 'community' && trimmedCustomEmail && !emailMatchedRecord) {
-        const pendingOrRejectedReq = (communityRequestsRef.current || []).find(
-          (r) =>
-            r &&
-            r.communityEmail &&
-            String(r.communityEmail).trim().toLowerCase() === trimmedCustomEmail
-        );
-        if (pendingOrRejectedReq) {
-          if (pendingOrRejectedReq.status === COMMUNITY_REQUEST_STATUS.REJECTED) {
-            const err = new Error(
-              `This community request was rejected${
-                pendingOrRejectedReq.rejectionReason
-                  ? `: ${pendingOrRejectedReq.rejectionReason}`
-                  : '.'
-              }`
-            );
-            err.code = 'COMMUNITY_REQUEST_REJECTED';
-            throw err;
-          }
-          const err = new Error(
-            'This community account is not active yet and is awaiting administrator approval.'
-          );
-          err.code = 'COMMUNITY_REQUEST_PENDING';
-          throw err;
+        return null;
+      } finally {
+        if (requestId === questionRequestSequenceRef.current) {
+          setQuestionLoading(false);
+          questionRequestRef.current = null;
         }
       }
+    })();
+    questionRequestRef.current = { key: requestKey, promise };
+    return promise;
+  }, []);
 
-      const persistedRecord = emailMatchedRecord || rolePool.find((rec) => rec.id === preset.id);
+  useEffect(() => {
+    if (authLoading) return;
+    refreshQuestions();
+  }, [authLoading, currentUser?.id, refreshQuestions]);
 
-      if (persistedRecord?.deletedAt) {
-        const err = new Error(
-          'Access denied: this account has been deactivated by a campus administrator.'
-        );
-        err.code = 'ACCOUNT_DEACTIVATED';
-        throw err;
+  const createAuthError = (message, code, extra = {}) => {
+    const err = new Error(message);
+    err.code = code;
+    Object.assign(err, extra);
+    return err;
+  };
+
+  const classifyUsersMeFailure = (err) => {
+    if (err?.status === 403) {
+      const msg = String(err?.message || '');
+      if (/suspend|deactivat|delet|inactive/i.test(msg)) {
+        return createAuthError(msg, 'ACCOUNT_INACTIVE', { status: 403 });
       }
+      return createAuthError(
+        'Your email and password matched Supabase Auth, but this account does not have a registered Vistara profile yet. Please register as a Student or Alumni first.',
+        'VISTARA_ACCOUNT_NOT_REGISTERED',
+        { status: 403 }
+      );
+    }
+    return err;
+  };
 
-      if (persistedRecord?.accountStatus === ACCOUNT_STATUS.SUSPENDED) {
-        const reasonSuffix = persistedRecord.suspendedReason
-          ? ` Reason: ${persistedRecord.suspendedReason}`
-          : '';
-        const err = new Error(
-          `Access denied: this account is currently suspended.${reasonSuffix}`
-        );
-        err.code = 'ACCOUNT_SUSPENDED';
-        throw err;
-      }
-
-      if (safeRole === 'community' && emailMatchedRecord) {
-        const credsMap = communityCredentialsRef.current || {};
-        const matchedCred = Object.values(credsMap).find(
-          (c) =>
-            c &&
-            ((c.communityId && c.communityId === emailMatchedRecord.id) ||
-              (c.email && c.email.trim().toLowerCase() === trimmedCustomEmail))
-        );
-        if (matchedCred) {
-          if (!matchedCred.active) {
-            const err = new Error('This community account is not active yet.');
-            err.code = 'COMMUNITY_INACTIVE';
-            throw err;
-          }
-          const ok = await verifyAdminPassword(
-            password,
-            matchedCred.passwordSalt,
-            matchedCred.passwordHash
-          );
-          if (!ok) {
-            const err = new Error('Invalid dedicated community email or password.');
-            err.code = 'INVALID_CREDENTIALS';
-            throw err;
-          }
-        }
-      }
-
-      const merged = {
-        ...preset,
-        ...(persistedRecord || {}),
-        role: preset.role,
-        roleLabel: preset.roleLabel,
-        jobRole:
-          safeRole === 'alumni'
-            ? persistedRecord?.jobRole || persistedRecord?.role || preset.jobRole
-            : '',
-        yearOrBatch:
-          safeRole === 'community'
-            ? persistedRecord?.category || preset.yearOrBatch
-            : persistedRecord?.yearOrBatch ||
-              persistedRecord?.year ||
-              (persistedRecord?.graduationYear
-                ? `Class of ${persistedRecord.graduationYear}`
-                : preset.yearOrBatch),
-        email: customEmail
-          ? customEmail.trim()
-          : persistedRecord?.email || preset.email,
-      };
-      setCurrentUser(merged);
-      return merged;
-    },
-    [setCurrentUser]
-  );
-
-  const loginAdmin = useCallback(
+  const loginMember = useCallback(
     async ({ email, password }) => {
       const normalizedEmail = String(email || '').trim().toLowerCase();
       if (!normalizedEmail || !password) {
-        throw new Error('Enter both administrator email and password.');
+        throw createAuthError('Enter both email and password.', 'VALIDATION_ERROR');
       }
 
-      const memberSources = [
-        ...(studentsRef.current || [])
-          .filter((s) => !s.deletedAt)
-          .map((s) => ({
-            email: s.email,
-            role: 'student',
-            roleLabel: 'Student',
-          })),
-        ...(alumniRef.current || [])
-          .filter((a) => !a.deletedAt)
-          .map((a) => ({
-            email: a.email,
-            role: 'alumni',
-            roleLabel: 'Alumni Mentor',
-          })),
-        ...(communitiesRef.current || [])
-          .filter((c) => !c.deletedAt)
-          .map((c) => ({
-            email: c.email,
-            role: 'community',
-            roleLabel: 'Community',
-          })),
-        ...Object.values(DEFAULT_MEMBER_PROFILES).map((p) => ({
-          email: p.email,
-          role: p.role,
-          roleLabel: p.roleLabel,
-        })),
-      ];
+      const client = requireSupabase();
+      authFlowInProgressRef.current = true;
+      try {
+        const { data, error } = await client.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
 
-      const matchedMember = memberSources.find(
-        (m) => m.email && m.email.trim().toLowerCase() === normalizedEmail
-      );
-      if (matchedMember) {
-        const err = new Error(
-          `Access denied: "${normalizedEmail}" belongs to a ${matchedMember.roleLabel} (${matchedMember.role.toUpperCase()}) account and is not authorized for administrator access.`
-        );
-        err.code = 'ACCESS_DENIED_ROLE';
-        throw err;
+        if (error || !data?.session?.access_token) {
+          throw createAuthError(
+            error?.message || 'Invalid email or password.',
+            'INVALID_CREDENTIALS'
+          );
+        }
+
+        let me;
+        try {
+          me = await apiClient.get('/users/me', {
+            accessToken: data.session.access_token,
+            skipUnauthorizedHandler: true,
+          });
+        } catch (err) {
+          if (err?.status === 401 || err?.status === 403) {
+            await client.auth.signOut().catch(() => {});
+            setAuthSession(null);
+            setCurrentUser(null);
+          }
+          throw classifyUsersMeFailure(err);
+        }
+
+        const backendRole = String(me?.role || '').trim().toUpperCase();
+        if (backendRole === 'ADMIN') {
+          await client.auth.signOut().catch(() => {});
+          setAuthSession(null);
+          setCurrentUser(null);
+          throw createAuthError(
+            'Administrator accounts cannot sign in through Member Login. Please use the Admin Login page.',
+            'ADMIN_USE_ADMIN_LOGIN'
+          );
+        }
+
+        if (!['STUDENT', 'ALUMNI', 'COMMUNITY'].includes(backendRole)) {
+          await client.auth.signOut().catch(() => {});
+          setAuthSession(null);
+          setCurrentUser(null);
+          throw createAuthError(
+            'Access denied: unsupported application role.',
+            'ACCESS_DENIED_ROLE'
+          );
+        }
+
+        const mapped = mapCurrentUserFromBackend(me);
+        if (!mapped) {
+          await client.auth.signOut().catch(() => {});
+          setAuthSession(null);
+          setCurrentUser(null);
+          throw createAuthError(
+            'Unable to load Vistara user profile from backend.',
+            'INVALID_USER_RESPONSE'
+          );
+        }
+
+        setAuthSession(data.session);
+        setCurrentUser(mapped);
+        return mapped;
+      } finally {
+        authFlowInProgressRef.current = false;
       }
+    },
+    []
+  );
 
-      const accounts = Array.isArray(adminAccountsRef.current) ? adminAccountsRef.current : [];
-      const account = accounts.find(
-        (acc) => acc?.email && acc.email.trim().toLowerCase() === normalizedEmail
-      );
+  const loginAdmin = useCallback(async ({ email, password }) => {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !password) {
+      throw createAuthError('Enter both administrator email and password.', 'VALIDATION_ERROR');
+    }
 
-      if (!account) {
-        const err = new Error('Invalid administrator email or password.');
-        err.code = 'INVALID_CREDENTIALS';
-        throw err;
-      }
-
-      if (account.role !== 'admin') {
-        const err = new Error('Access denied: Administrator privileges are required.');
-        err.code = 'ACCESS_DENIED_ROLE';
-        throw err;
-      }
-
-      if (account.deletedAt) {
-        const err = new Error(
-          'Access denied: this administrator account has been deactivated.'
-        );
-        err.code = 'ACCOUNT_DEACTIVATED';
-        throw err;
-      }
-
-      if (account.accountStatus === ACCOUNT_STATUS.SUSPENDED) {
-        const reasonSuffix = account.suspendedReason
-          ? ` Reason: ${account.suspendedReason}`
-          : '';
-        const err = new Error(
-          `Access denied: this administrator account is currently suspended.${reasonSuffix}`
-        );
-        err.code = 'ACCOUNT_SUSPENDED';
-        throw err;
-      }
-
-      const passwordMatches = await verifyAdminPassword(
+    const client = requireSupabase();
+    authFlowInProgressRef.current = true;
+    try {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: normalizedEmail,
         password,
-        account.passwordSalt,
-        account.passwordHash
-      );
-      if (!passwordMatches) {
-        const err = new Error('Invalid administrator email or password.');
-        err.code = 'INVALID_CREDENTIALS';
+      });
+
+      if (error || !data?.session?.access_token) {
+        throw createAuthError(
+          error?.message || 'Invalid administrator email or password.',
+          'INVALID_CREDENTIALS'
+        );
+      }
+
+      let me;
+      try {
+        me = await apiClient.get('/users/me', {
+          accessToken: data.session.access_token,
+          skipUnauthorizedHandler: true,
+        });
+      } catch (err) {
+        if (err?.status === 401 || err?.status === 403) {
+          await client.auth.signOut().catch(() => {});
+          setAuthSession(null);
+          setCurrentUser(null);
+          if (err?.status === 403) {
+            const msg = String(err?.message || '');
+            if (/suspend|deactivat|delet|inactive/i.test(msg)) {
+              throw createAuthError(msg, 'ACCOUNT_INACTIVE', { status: 403 });
+            }
+            throw createAuthError(
+              'Access denied: this account does not have a registered Vistara Administrator profile.',
+              'VISTARA_ACCOUNT_NOT_REGISTERED',
+              { status: 403 }
+            );
+          }
+        }
         throw err;
       }
 
-      const adminSession = sanitizeAdminSession(account);
-      setCurrentUser(adminSession);
-      return adminSession;
-    },
-    [setCurrentUser]
-  );
-
-  const registerUser = useCallback(
-    (payload) => {
-      if (String(payload?.role || '').trim().toLowerCase() === 'admin') {
-        throw new Error('Administrator accounts cannot be created via public registration.');
+      const backendRole = String(me?.role || '').trim().toUpperCase();
+      if (backendRole !== 'ADMIN') {
+        await client.auth.signOut().catch(() => {});
+        setAuthSession(null);
+        setCurrentUser(null);
+        throw createAuthError(
+          `Access denied: "${normalizedEmail}" has application role ${backendRole || 'UNKNOWN'} and is not authorized for Administrator access.`,
+          'ACCESS_DENIED_ROLE'
+        );
       }
-      const roleKey =
-        payload.role === 'alumni'
-          ? 'alumni'
-          : payload.role === 'community'
-          ? 'community'
-          : 'student';
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const newUser = {
-        id: roleKey === 'community' ? `com-${Date.now()}` : `usr-${Date.now()}`,
-        name: payload.name.trim(),
-        email: payload.email.trim(),
-        role: roleKey,
-        roleLabel:
-          roleKey === 'alumni'
-            ? 'Alumni Mentor'
-            : roleKey === 'community'
-            ? 'Community'
-            : 'Student',
-        jobRole: roleKey === 'alumni' ? String(payload.jobRole || '').trim() || 'Alumni Mentor' : '',
-        company: roleKey === 'alumni' ? String(payload.company || '').trim() || 'Alumni Network' : '',
-        location: roleKey === 'alumni' ? String(payload.location || '').trim() || 'India' : roleKey === 'community' ? 'Main Campus' : '',
-        category: roleKey === 'community' ? 'Campus Club' : '',
-        usn: payload.usn ? payload.usn.trim().toUpperCase() : '',
-        department: payload.department,
-        yearOrBatch: roleKey === 'community' ? 'Campus Community' : payload.graduationYear,
-        year: payload.graduationYear || '1st Year B.E',
-        graduationYear: payload.graduationYear || '2024',
-        avatar:
-          roleKey === 'alumni'
-            ? '/images/avatar-1.webp'
-            : roleKey === 'community'
-            ? '/images/project-campus-pulse.webp'
-            : '/images/avatar-5.webp',
-        githubUrl: 'https://github.com/vistara',
-        linkedinUrl: payload.linkedinUrl ? normalizeHttpUrl(payload.linkedinUrl) : '',
-        resumeUrl: '',
-        resumeName: '',
-        resumeSize: 0,
-        portfolioUrl: '',
-        skills: ['Campus Member'],
-        interests:
-          roleKey === 'student'
-            ? ['Software Engineering']
-            : roleKey === 'community'
-            ? ['Workshops', 'Campus Events']
-            : [],
-        mentorshipTopics: roleKey === 'alumni' ? ['Career Guidance'] : [],
-        lookingForTeam: roleKey === 'student',
-        preferredTrack: 'Campus Sustainability',
-        teammateDeadline: roleKey === 'student' ? '2026-12-31' : '',
-        teammateNote: '',
-        teammateVisibility: 'public',
-        teammateDepartments: [],
-        bio:
-          roleKey === 'community'
-            ? 'Student-led campus community on Vistara.'
-            : 'New Vistara community member.',
-        utm: payload.utm,
-        accountStatus: ACCOUNT_STATUS.ACTIVE,
-        ...(roleKey === 'student'
-          ? {
-              verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
-              verifiedAt: '',
-              verifiedBy: null,
-              verificationReason: '',
-            }
-          : roleKey === 'alumni'
-          ? {
-              verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
-              verificationNote: String(payload.verificationNote || '').trim(),
-              submittedAt: todayIso,
-              verifiedAt: '',
-              verifiedBy: null,
-              verificationReason: '',
-            }
-          : {}),
-        createdAt: todayIso,
-        updatedAt: todayIso,
+
+      const mapped = mapCurrentUserFromBackend(me);
+      if (!mapped) {
+        await client.auth.signOut().catch(() => {});
+        setAuthSession(null);
+        setCurrentUser(null);
+        throw createAuthError(
+          'Unable to load Administrator profile from backend.',
+          'INVALID_USER_RESPONSE'
+        );
+      }
+
+      setAuthSession(data.session);
+      setCurrentUser(mapped);
+      return mapped;
+    } finally {
+      authFlowInProgressRef.current = false;
+    }
+  }, []);
+
+  const registerMember = useCallback(
+    async (payload) => {
+      const requestedRole = String(payload?.role || '').trim().toLowerCase();
+      if (requestedRole === 'admin' || requestedRole === 'community') {
+        throw createAuthError(
+          'Public registration supports only Student and Alumni accounts.',
+          'ROLE_NOT_ALLOWED'
+        );
+      }
+
+      const roleKey = requestedRole === 'alumni' ? 'alumni' : 'student';
+      const normalizedEmail = String(payload?.email || '').trim().toLowerCase();
+      const password = String(payload?.password || '');
+      const nullIfBlank = (v) => {
+        const s = String(v ?? '').trim();
+        return s ? s : null;
       };
-      setCurrentUser(newUser);
-      if (roleKey === 'student') {
-        setStudents((prev) => [newUser, ...prev]);
-      } else if (roleKey === 'alumni') {
-        setAlumni((prev) => [
-          {
-            ...newUser,
-            role: newUser.jobRole,
-          },
-          ...prev,
-        ]);
-      } else {
-        setCommunities((prev) => [
-          {
-            id: newUser.id,
-            name: newUser.name,
-            email: newUser.email,
-            department: newUser.department,
-            category: 'Campus Club',
-            logo: newUser.name.slice(0, 2).toUpperCase(),
-            banner: '/images/project-campus-pulse.webp',
-            membersCount: 1,
-            joined: true,
-            lead: newUser.name,
-            location: 'Main Campus',
-            meetingSchedule: 'Weekly Campus Session',
-            tags: newUser.interests,
-            organizers: [],
-            upcomingEvents: [],
-            description: newUser.bio,
-            accountStatus: ACCOUNT_STATUS.ACTIVE,
-            createdAt: todayIso,
-            updatedAt: todayIso,
-          },
-          ...prev,
-        ]);
+
+      const client = requireSupabase();
+      authFlowInProgressRef.current = true;
+      try {
+        // Step 1: Ensure an active Supabase session for this user (reuse existing session on retry)
+        const { data: existingSessionData } = await client.auth.getSession();
+        let activeSession = existingSessionData?.session || null;
+
+        if (
+          activeSession &&
+          String(activeSession.user?.email || '').trim().toLowerCase() !== normalizedEmail
+        ) {
+          await client.auth.signOut().catch(() => {});
+          activeSession = null;
+        }
+
+        if (!activeSession?.access_token) {
+          if (!password) {
+            throw createAuthError('Password is required to create your account.', 'VALIDATION_ERROR');
+          }
+
+          const { data: signUpData, error: signUpError } = await client.auth.signUp({
+            email: normalizedEmail,
+            password,
+            options: {
+              data: {
+                full_name: String(payload?.fullName || '').trim(),
+              },
+            },
+          });
+
+          if (signUpError) {
+            if (/already\s*registered|already\s*exists/i.test(signUpError.message || '')) {
+              const { data: retrySignInData, error: retrySignInError } =
+                await client.auth.signInWithPassword({
+                  email: normalizedEmail,
+                  password,
+                });
+              if (retrySignInError || !retrySignInData?.session?.access_token) {
+                throw createAuthError(
+                  'An account with this email already exists in authentication. Sign in on the Login page, or enter the matching password to complete pending Vistara registration.',
+                  'EMAIL_ALREADY_REGISTERED'
+                );
+              }
+              activeSession = retrySignInData.session;
+            } else {
+              throw createAuthError(
+                signUpError.message || 'Unable to create authentication account.',
+                'SUPABASE_SIGNUP_FAILED'
+              );
+            }
+          } else {
+            if (
+              !signUpData?.session?.access_token &&
+              signUpData?.user &&
+              Array.isArray(signUpData.user.identities) &&
+              signUpData.user.identities.length === 0
+            ) {
+              const { data: retrySignInData, error: retrySignInError } =
+                await client.auth.signInWithPassword({
+                  email: normalizedEmail,
+                  password,
+                });
+              if (retrySignInError || !retrySignInData?.session?.access_token) {
+                throw createAuthError(
+                  'An account with this email already exists in authentication. Sign in on the Login page, or enter the matching password to finish Vistara registration.',
+                  'EMAIL_ALREADY_REGISTERED'
+                );
+              }
+              activeSession = retrySignInData.session;
+            } else {
+              activeSession = signUpData?.session || null;
+            }
+          }
+        }
+
+        if (!activeSession?.access_token) {
+          throw createAuthError(
+            'Supabase signup did not return an active session. Ensure email confirmation is disabled in Supabase Auth before continuing.',
+            'NO_ACTIVE_SESSION'
+          );
+        }
+
+        setAuthSession(activeSession);
+
+        // Step 2: Register the Vistara application user + profile in Spring Boot
+        const endpoint =
+          roleKey === 'alumni' ? '/auth/register/alumni' : '/auth/register/student';
+        const requestBody =
+          roleKey === 'alumni'
+            ? {
+                fullName: String(payload?.fullName || '').trim(),
+                email: normalizedEmail,
+                branchCode: String(payload?.branchCode || '').trim(),
+                graduationYear: Number(payload?.graduationYear),
+                company: String(payload?.company || '').trim(),
+                jobRole: String(payload?.jobRole || '').trim(),
+                usn: nullIfBlank(payload?.usn)?.toUpperCase() || null,
+                linkedinUrl: nullIfBlank(payload?.linkedinUrl),
+                verificationNote: nullIfBlank(payload?.verificationNote),
+                utmSource: nullIfBlank(payload?.utm?.source),
+                utmMedium: nullIfBlank(payload?.utm?.medium),
+                utmCampaign: nullIfBlank(payload?.utm?.campaign),
+              }
+            : {
+                fullName: String(payload?.fullName || '').trim(),
+                email: normalizedEmail,
+                branchCode: String(payload?.branchCode || '').trim(),
+                graduationYear: payload?.graduationYear ? Number(payload.graduationYear) : null,
+                academicYear: String(payload?.academicYear || '').trim(),
+                usn: nullIfBlank(payload?.usn)?.toUpperCase() || null,
+                utmSource: nullIfBlank(payload?.utm?.source),
+                utmMedium: nullIfBlank(payload?.utm?.medium),
+                utmCampaign: nullIfBlank(payload?.utm?.campaign),
+              };
+
+        await apiClient.post(endpoint, requestBody, {
+          accessToken: activeSession.access_token,
+          skipUnauthorizedHandler: true,
+        });
+
+        // Step 3: Load the authoritative registered Vistara user from /api/v1/users/me
+        const mapped = await hydrateUserFromBackend(activeSession);
+        return mapped;
+      } finally {
+        authFlowInProgressRef.current = false;
       }
-      return newUser;
     },
-    [setCurrentUser, setStudents, setAlumni, setCommunities]
+    [hydrateUserFromBackend]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
     setCurrentUser(null);
-  }, [setCurrentUser]);
+    setAuthSession(null);
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore signOut errors so client application state stays cleared
+      }
+    }
+  }, []);
 
   const updateCurrentUserProfile = useCallback(
-    (updates) => {
+    async (updates, branches = []) => {
       const prev = currentUserRef.current;
       if (!prev) return null;
 
-      const normalizedUpdates = {
-        ...updates,
-        ...(updates.linkedinUrl !== undefined
-          ? { linkedinUrl: normalizeHttpUrl(updates.linkedinUrl) }
-          : {}),
-        ...(updates.githubUrl !== undefined
-          ? { githubUrl: normalizeHttpUrl(updates.githubUrl) }
-          : {}),
-        ...(updates.portfolioUrl !== undefined
-          ? { portfolioUrl: normalizeHttpUrl(updates.portfolioUrl) }
-          : {}),
-      };
+      if (prev.role === 'student') {
+        const merged = {
+          ...prev,
+          ...updates,
+          ...(updates?.linkedinUrl !== undefined
+            ? { linkedinUrl: normalizeHttpUrl(updates.linkedinUrl) }
+            : {}),
+          ...(updates?.githubUrl !== undefined
+            ? { githubUrl: normalizeHttpUrl(updates.githubUrl) }
+            : {}),
+          ...(updates?.portfolioUrl !== undefined
+            ? { portfolioUrl: normalizeHttpUrl(updates.portfolioUrl) }
+            : {}),
+        };
+        const payload = buildStudentUpdateRequest(merged, branches);
+        await updateStudentProfileApi(payload);
+        return hydrateUserFromBackend(null);
+      }
+
+      if (prev.role === 'alumni') {
+        const merged = {
+          ...prev,
+          ...updates,
+          ...(updates?.linkedinUrl !== undefined
+            ? { linkedinUrl: normalizeHttpUrl(updates.linkedinUrl) }
+            : {}),
+          ...(updates?.githubUrl !== undefined
+            ? { githubUrl: normalizeHttpUrl(updates.githubUrl) }
+            : {}),
+          ...(updates?.portfolioUrl !== undefined
+            ? { portfolioUrl: normalizeHttpUrl(updates.portfolioUrl) }
+            : {}),
+        };
+        const payload = buildAlumniUpdateRequest(merged, branches);
+        await updateAlumniProfileApi(payload);
+        return hydrateUserFromBackend(null);
+      }
 
       const updated = {
         ...prev,
-        ...normalizedUpdates,
+        ...updates,
         updatedAt: new Date().toISOString().slice(0, 10),
       };
 
       setCurrentUser(updated);
-
-      if (prev.role === 'student') {
-        setStudents((sList) =>
-          sList.map((s) =>
-            s.id === prev.id
-              ? {
-                  ...s,
-                  ...updated,
-                  year: updated.yearOrBatch || updated.year || s.year,
-                }
-              : s
-          )
-        );
-      }
-
-      if (prev.role === 'alumni') {
-        setAlumni((aList) =>
-          aList.map((a) =>
-            a.id === prev.id
-              ? {
-                  ...a,
-                  ...updated,
-                  role: updates.jobRole || a.role,
-                  company: updates.company || a.company,
-                  graduationYear: updates.graduationYear || a.graduationYear,
-                }
-              : a
-          )
-        );
-      }
 
       if (prev.role === 'community') {
         setCommunities((cList) =>
@@ -1093,201 +1007,104 @@ export function AppDataProvider({ children }) {
 
       return updated;
     },
-    [setCurrentUser, setStudents, setAlumni]
+    [hydrateUserFromBackend, setCommunities]
   );
 
-  const uploadStudentResume = useCallback((studentId, file, onProgress) => {
-    return new Promise((resolve, reject) => {
-      const activeUser = currentUserRef.current;
-      if (!activeUser || activeUser.role === 'alumni' || activeUser.id !== studentId) {
-        reject(new Error('Unauthorized: only the logged-in student owner can upload a resume.'));
-        return;
-      }
+  const addProfileCertificate = useCallback(async (certificateDraft) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can add certificates.');
+    }
+    return addStudentCertificateApi(buildCreateCertificateRequest(certificateDraft));
+  }, []);
 
-      const fileError = validateResumeFile(file);
-      if (fileError) {
-        reject(new Error(fileError));
-        return;
-      }
+  const deleteProfileCertificate = useCallback(async (certId) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can remove certificates.');
+    }
+    await deleteStudentCertificateApi(certId);
+  }, []);
 
-      if (onProgress) onProgress(10);
+  const addProfileExperience = useCallback(async (experienceDraft) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can add experiences.');
+    }
+    return addStudentExperienceApi(buildCreateExperienceRequest(experienceDraft));
+  }, []);
 
-      const reader = new FileReader();
-      let progressTimer = null;
+  const deleteProfileExperience = useCallback(async (expId) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can remove experiences.');
+    }
+    await deleteStudentExperienceApi(expId);
+  }, []);
 
-      reader.onprogress = (event) => {
-        if (event.lengthComputable && onProgress) {
-          const pct = Math.min(85, Math.max(15, Math.round((event.loaded / event.total) * 85)));
-          onProgress(pct);
-        }
-      };
-
-      reader.onerror = () => {
-        if (progressTimer) window.clearInterval(progressTimer);
-        reject(new Error('Resume upload failed while reading the file. Please try again.'));
-      };
-
-      reader.onload = () => {
-        const result = reader.result;
-        if (typeof result !== 'string' || !result.startsWith('data:')) {
-          reject(new Error('Resume upload failed: invalid file encoding.'));
-          return;
-        }
-        let step = 85;
-        if (onProgress) onProgress(step);
-        progressTimer = window.setInterval(() => {
-          step = Math.min(100, step + 15);
-          if (onProgress) onProgress(step);
-          if (step >= 100) {
-            window.clearInterval(progressTimer);
-            resolve({
-              resumeUrl: result,
-              resumeName: file.name,
-              resumeSize: file.size,
-            });
-          }
-        }, 120);
-      };
-
-      reader.readAsDataURL(file);
-    });
+  const uploadStudentResume = useCallback(async () => {
+    throw new Error(
+      'Resume upload is deferred until cloud file storage is enabled in a later phase.'
+    );
   }, []);
 
   const updateStudentProfessionalLinks = useCallback(
-    (memberId, payload) => {
-      return new Promise((resolve, reject) => {
-        window.setTimeout(() => {
-          const activeUser = currentUserRef.current;
-          if (!activeUser) {
-            reject(new Error('Sign in required to update Professional Links.'));
-            return;
-          }
-          if (activeUser.id !== memberId) {
-            reject(
-              new Error('Forbidden: only the logged-in profile owner can modify Professional Links.')
-            );
-            return;
-          }
+    async (memberId, payload) => {
+      const activeUser = currentUserRef.current;
+      if (!activeUser) {
+        throw new Error('Sign in required to update Professional Links.');
+      }
+      if (activeUser.id !== memberId) {
+        throw new Error(
+          'Forbidden: only the logged-in profile owner can modify Professional Links.'
+        );
+      }
 
-          const isAlumniAccount = activeUser.role === 'alumni';
-          const nextLinkedin = normalizeHttpUrl(payload?.linkedinUrl);
-          const nextGithub =
-            payload?.githubUrl !== undefined
-              ? normalizeHttpUrl(payload.githubUrl)
-              : normalizeHttpUrl(activeUser.githubUrl);
-          const nextPortfolio = normalizeHttpUrl(payload?.portfolioUrl);
-          const rawResumeUrl = (payload?.resumeUrl || '').trim();
-          const nextResumeUrl = isAlumniAccount
-            ? (activeUser.resumeUrl || '').trim()
-            : rawResumeUrl && !rawResumeUrl.startsWith('data:') && !rawResumeUrl.startsWith('blob:')
-            ? normalizeHttpUrl(rawResumeUrl)
-            : rawResumeUrl;
-          const nextResumeName = isAlumniAccount
-            ? activeUser.resumeName || ''
-            : nextResumeUrl
-            ? (payload?.resumeName || 'Resume').trim()
-            : '';
-          const nextResumeSize = isAlumniAccount
-            ? Number(activeUser.resumeSize || 0)
-            : nextResumeUrl
-            ? Number(payload?.resumeSize || 0)
-            : 0;
+      const nextLinkedin = normalizeHttpUrl(payload?.linkedinUrl);
+      const nextGithub =
+        payload?.githubUrl !== undefined
+          ? normalizeHttpUrl(payload.githubUrl)
+          : normalizeHttpUrl(activeUser.githubUrl);
+      const nextPortfolio = normalizeHttpUrl(payload?.portfolioUrl);
 
-          const linkedinError = validateLinkedInUrl(nextLinkedin);
-          if (linkedinError) {
-            reject(new Error(linkedinError));
-            return;
-          }
+      const linkedinError = validateLinkedInUrl(nextLinkedin);
+      if (linkedinError) {
+        throw new Error(linkedinError);
+      }
 
-          const githubError = validateGitHubUrl(nextGithub);
-          if (githubError) {
-            reject(new Error(githubError));
-            return;
-          }
+      const githubError = validateGitHubUrl(nextGithub);
+      if (githubError) {
+        throw new Error(githubError);
+      }
 
-          const portfolioError = validatePortfolioUrl(nextPortfolio);
-          if (portfolioError) {
-            reject(new Error(portfolioError));
-            return;
-          }
+      const portfolioError = validatePortfolioUrl(nextPortfolio);
+      if (portfolioError) {
+        throw new Error(portfolioError);
+      }
 
-          if (
-            !isAlumniAccount &&
-            nextResumeUrl &&
-            !/^(https?:\/\/|data:application\/|blob:)/i.test(nextResumeUrl)
-          ) {
-            reject(new Error('Invalid resume file or URL format.'));
-            return;
-          }
+      const merged = {
+        ...activeUser,
+        linkedinUrl: nextLinkedin,
+        githubUrl: nextGithub,
+        portfolioUrl: nextPortfolio,
+      };
 
-          if (!isAlumniAccount && nextResumeUrl && /^https?:\/\//i.test(nextResumeUrl)) {
-            const resumeUrlError = validateResumeUrl(nextResumeUrl);
-            if (resumeUrlError) {
-              reject(new Error(resumeUrlError));
-              return;
-            }
-          }
+      if (activeUser.role === 'alumni') {
+        await updateAlumniProfileApi(buildAlumniUpdateRequest(merged));
+      } else if (activeUser.role === 'student') {
+        await updateStudentProfileApi(buildStudentUpdateRequest(merged));
+      } else {
+        throw new Error('Professional Links editing is supported only for Student and Alumni accounts.');
+      }
 
-          const updatedFields = {
-            linkedinUrl: nextLinkedin,
-            githubUrl: nextGithub,
-            portfolioUrl: nextPortfolio,
-            ...(isAlumniAccount
-              ? {}
-              : {
-                  resumeUrl: nextResumeUrl,
-                  resumeName: nextResumeName,
-                  resumeSize: nextResumeSize,
-                }),
-            updatedAt: new Date().toISOString().slice(0, 10),
-          };
-
-          const nextCurrentUser = { ...activeUser, ...updatedFields };
-
-          if (isAlumniAccount) {
-            const nextAlumni = (alumniRef.current || []).map((a) =>
-              a.id === memberId ? { ...a, ...updatedFields } : a
-            );
-            try {
-              window.localStorage.setItem('vistara-current-user', JSON.stringify(nextCurrentUser));
-              window.localStorage.setItem('vistara-alumni-v1', JSON.stringify(nextAlumni));
-            } catch {
-              reject(
-                new Error(
-                  'Failed to save changes: browser storage quota exceeded.'
-                )
-              );
-              return;
-            }
-            setCurrentUser(nextCurrentUser);
-            setAlumni(nextAlumni);
-            resolve(updatedFields);
-            return;
-          }
-
-          const nextStudents = (studentsRef.current || []).map((s) =>
-            s.id === memberId ? { ...s, ...updatedFields } : s
-          );
-
-          try {
-            window.localStorage.setItem('vistara-current-user', JSON.stringify(nextCurrentUser));
-            window.localStorage.setItem('vistara-students-v1', JSON.stringify(nextStudents));
-          } catch {
-            reject(
-              new Error(
-                'Failed to save changes: browser storage quota exceeded. Please try a smaller resume file.'
-              )
-            );
-            return;
-          }
-
-          setCurrentUser(nextCurrentUser);
-          setStudents(nextStudents);
-          resolve(updatedFields);
-        }, 220);
-      });
+      const refreshed = await hydrateUserFromBackend(null);
+      return {
+        linkedinUrl: refreshed?.linkedinUrl ?? nextLinkedin,
+        githubUrl: refreshed?.githubUrl ?? nextGithub,
+        portfolioUrl: refreshed?.portfolioUrl ?? nextPortfolio,
+      };
     },
-    [setCurrentUser, setStudents, setAlumni]
+    [hydrateUserFromBackend]
   );
 
   const toggleTeammateStatus = useCallback((studentId) => {
@@ -1303,72 +1120,6 @@ export function AppDataProvider({ children }) {
       return prev;
     });
   }, [setCurrentUser, setStudents]);
-
-  const joinCommunity = useCallback((communityId) => {
-    setCommunities((prev) =>
-      prev.map((c) =>
-        c.id === communityId && !c.joined
-          ? { ...c, joined: true, membersCount: c.membersCount + 1 }
-          : c
-      )
-    );
-    const activeUser = currentUserRef.current;
-    if (activeUser && activeUser.role === 'student') {
-      try {
-        const raw = window.localStorage.getItem('vistara-community-dashboard-v1');
-        const map = raw ? JSON.parse(raw) : {};
-        const targetCommunity = (communitiesRef.current || []).find((c) => c.id === communityId);
-        const existingState =
-          map[communityId] && typeof map[communityId] === 'object'
-            ? map[communityId]
-            : createInitialCommunityDashboardState(targetCommunity);
-        const requests = Array.isArray(existingState.joinRequests) ? existingState.joinRequests : [];
-        const alreadyRequested = requests.some(
-          (r) =>
-            r.studentId === activeUser.id ||
-            (r.email && activeUser.email && r.email.toLowerCase() === activeUser.email.toLowerCase())
-        );
-        if (!alreadyRequested) {
-          map[communityId] = {
-            ...existingState,
-            joinRequests: [
-              {
-                id: `jreq-${Date.now()}`,
-                studentId: activeUser.id,
-                name: activeUser.name,
-                email: activeUser.email,
-                department: activeUser.department || 'Computer Science & Engineering',
-                year: activeUser.yearOrBatch || activeUser.year || 'Student',
-                message: 'Requested to join this campus community via Vistara.',
-                requestedAt: new Date().toISOString().slice(0, 10),
-              },
-              ...requests,
-            ],
-          };
-          window.localStorage.setItem('vistara-community-dashboard-v1', JSON.stringify(map));
-          appendNotifications(communityId, {
-            type: 'community_join_request',
-            communityId,
-            title: `Join request: ${activeUser.name}`,
-            description: `${activeUser.name} requested to join ${targetCommunity?.name || 'your community'}.`,
-            targetUrl: '/profile?section=members',
-          });
-        }
-      } catch {
-        // Ignore storage quota errors
-      }
-    }
-  }, [appendNotifications]);
-
-  const leaveCommunity = useCallback((communityId) => {
-    setCommunities((prev) =>
-      prev.map((c) =>
-        c.id === communityId && c.joined
-          ? { ...c, joined: false, membersCount: Math.max(0, c.membersCount - 1) }
-          : c
-      )
-    );
-  }, []);
 
   const fetchRecordById = useCallback((listRef, id, delayMs = 280) => {
     return new Promise((resolve, reject) => {
@@ -1387,15 +1138,19 @@ export function AppDataProvider({ children }) {
     });
   }, []);
 
-  const fetchCommunityById = useCallback(
-    (communityId) => fetchRecordById(communitiesRef, communityId),
-    [fetchRecordById]
-  );
-
-  const fetchHackathonById = useCallback(
-    (hackathonId) => fetchRecordById(hackathonsRef, hackathonId),
-    [fetchRecordById]
-  );
+  const fetchHackathonById = useCallback(async (hackathonId) => {
+    if (!hackathonId || typeof hackathonId !== 'string') return null;
+    const activeUser = currentUserRef.current;
+    if (activeUser?.role !== 'student') return null;
+    const hackathon = await getHackathonDetailsApi(activeUser.role, hackathonId);
+    setHackathons((previous) => {
+      const exists = previous.some((item) => item.id === hackathon.id);
+      return exists
+        ? previous.map((item) => (item.id === hackathon.id ? hackathon : item))
+        : [hackathon, ...previous];
+    });
+    return hackathon;
+  }, []);
 
   const addCommunityUpdate = useCallback(
     (updateInput) => {
@@ -1440,18 +1195,9 @@ export function AppDataProvider({ children }) {
         comments: [],
       };
       setCommunityUpdates((prev) => [newUpdate, ...prev]);
-      const studentTargets = (studentsRef.current || [])
-        .filter((s) => !s.deletedAt && s.accountStatus !== ACCOUNT_STATUS.SUSPENDED)
-        .map((s) => s.id);
-      appendNotifications(studentTargets, {
-        type: 'announcement',
-        title: `${newUpdate.communityName}: ${newUpdate.title}`,
-        description: newUpdate.content,
-        targetUrl: '/',
-      });
       return newUpdate;
     },
-    [setCommunityUpdates, appendNotifications]
+    [setCommunityUpdates]
   );
 
   const likeCommunityUpdate = useCallback(
@@ -1463,76 +1209,6 @@ export function AppDataProvider({ children }) {
     },
     [setCommunityUpdates]
   );
-
-  const addStudent = useCallback((studentInput) => {
-    const newStudent = {
-      id: `stu-${Date.now()}`,
-      name: studentInput.name.trim(),
-      email: studentInput.email ? studentInput.email.trim() : `${studentInput.name.toLowerCase().replace(/\s+/g, '.')}@vistara.edu.in`,
-      role: 'student',
-      roleLabel: 'Student',
-      year: studentInput.year || '1st Year B.E',
-      department: studentInput.department || 'Computer Science & Engineering',
-      usn: studentInput.usn ? studentInput.usn.trim().toUpperCase() : `1IP26CS${Math.floor(100 + Math.random() * 900)}`,
-      avatar: studentInput.avatar || `https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&h=256&q=80`,
-      skills: Array.isArray(studentInput.skills) ? studentInput.skills : (studentInput.skillsText ? studentInput.skillsText.split(',').map((s) => s.trim()).filter(Boolean) : ['Java', 'Spring Boot']),
-      interests: studentInput.interests || ['Software Engineering', 'Open Source'],
-      linkedinUrl: normalizeHttpUrl(studentInput.linkedinUrl),
-      githubUrl: normalizeHttpUrl(studentInput.githubUrl),
-      portfolioUrl: normalizeHttpUrl(studentInput.portfolioUrl),
-      lookingForTeam: studentInput.lookingForTeam ?? true,
-      preferredTrack: studentInput.preferredTrack || 'Campus Sustainability',
-      teammateDeadline: studentInput.teammateDeadline || '2026-12-31',
-      teammateNote: studentInput.teammateNote || '',
-      teammateVisibility: studentInput.teammateVisibility || 'public',
-      teammateDepartments: Array.isArray(studentInput.teammateDepartments)
-        ? studentInput.teammateDepartments
-        : [],
-      bio: studentInput.bio ? studentInput.bio.trim() : 'Enthusiastic engineering student eager to collaborate on projects.',
-      certificates: studentInput.certificates || [],
-      experiences: studentInput.experiences || [],
-      accountStatus: ACCOUNT_STATUS.ACTIVE,
-      verificationStatus: VERIFICATION_STATUS.UNVERIFIED,
-      verifiedAt: '',
-      verifiedBy: null,
-      verificationReason: '',
-      createdAt: new Date().toISOString().slice(0, 10),
-      updatedAt: new Date().toISOString().slice(0, 10),
-    };
-    setStudents((prev) => [newStudent, ...prev]);
-    return newStudent;
-  }, []);
-
-  const addAlumni = useCallback((alumniInput) => {
-    const newAlumni = {
-      id: `alm-${Date.now()}`,
-      name: alumniInput.name.trim(),
-      email: alumniInput.email ? alumniInput.email.trim() : `${alumniInput.name.toLowerCase().replace(/\s+/g, '.')}@alumni.vistara.edu.in`,
-      role: alumniInput.jobRole || alumniInput.role || 'Senior Software Engineer',
-      company: alumniInput.company || 'Tech Systems',
-      graduationYear: alumniInput.graduationYear || '2023',
-      department: alumniInput.department || 'Computer Science & Engineering',
-      location: alumniInput.location || 'Bengaluru, India',
-      avatar: alumniInput.avatar || `https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=256&h=256&q=80`,
-      skills: Array.isArray(alumniInput.skills) ? alumniInput.skills : (alumniInput.skillsText ? alumniInput.skillsText.split(',').map((s) => s.trim()).filter(Boolean) : ['Java', 'Spring Boot', 'Redis']),
-      mentorshipTopics: alumniInput.mentorshipTopics || ['System Design', 'Interview Preparation', 'Career Guidance'],
-      linkedinUrl: normalizeHttpUrl(alumniInput.linkedinUrl),
-      githubUrl: normalizeHttpUrl(alumniInput.githubUrl),
-      portfolioUrl: normalizeHttpUrl(alumniInput.portfolioUrl),
-      bio: alumniInput.bio ? alumniInput.bio.trim() : 'Alumni mentor happy to guide students with career planning and interview prep.',
-      accountStatus: ACCOUNT_STATUS.ACTIVE,
-      verificationStatus: ALUMNI_VERIFICATION_STATUS.PENDING,
-      verificationNote: String(alumniInput.verificationNote || '').trim(),
-      submittedAt: new Date().toISOString().slice(0, 10),
-      verifiedAt: '',
-      verifiedBy: null,
-      verificationReason: '',
-      createdAt: new Date().toISOString().slice(0, 10),
-      updatedAt: new Date().toISOString().slice(0, 10),
-    };
-    setAlumni((prev) => [newAlumni, ...prev]);
-    return newAlumni;
-  }, []);
 
   const addAlumniPost = useCallback(
     (postInput) => {
@@ -1579,20 +1255,9 @@ export function AppDataProvider({ children }) {
         comments: [],
       };
       setAlumniPosts((prev) => [newPost, ...prev]);
-      const tagsLower = (newPost.tags || []).map((t) => t.toLowerCase());
-      const isOpportunity =
-        tagsLower.some((t) => t.includes('intern') || t.includes('job') || t.includes('referral')) ||
-        (newPost.category || '').toLowerCase().includes('hiring');
-      const studentTargets = (studentsRef.current || []).map((s) => s.id);
-      appendNotifications(studentTargets, {
-        type: isOpportunity ? 'opportunity' : 'announcement',
-        title: isOpportunity ? `New Opportunity: ${newPost.title}` : `Announcement: ${newPost.title}`,
-        description: `${newPost.author} shared: ${newPost.content}`,
-        targetUrl: '/',
-      });
       return newPost;
     },
-    [setAlumniPosts, appendNotifications]
+    [setAlumniPosts]
   );
 
   const toggleItemLike = (item, actorId) => {
@@ -1613,30 +1278,17 @@ export function AppDataProvider({ children }) {
   const likeAlumniPost = useCallback(
     (postId) => {
       const actorId = currentUser?.id || 'guest';
-      const targetPost = (alumniPostsRef.current || []).find((p) => p.id === postId);
-      const wasLiked = Boolean(
-        targetPost && Array.isArray(targetPost.likedBy) && targetPost.likedBy.includes(actorId)
-      );
       setAlumniPosts((prev) =>
         prev.map((post) => (post.id === postId ? toggleItemLike(post, actorId) : post))
       );
-      if (!wasLiked && targetPost?.authorId && targetPost.authorId !== actorId) {
-        appendNotifications(targetPost.authorId, {
-          type: 'engagement',
-          title: 'New like on your post',
-          description: `${currentUser?.name || 'A campus member'} liked "${targetPost.title}".`,
-          targetUrl: '/',
-        });
-      }
     },
-    [currentUser?.id, currentUser?.name, setAlumniPosts, appendNotifications]
+    [currentUser?.id, setAlumniPosts]
   );
 
   const addAlumniPostComment = useCallback(
     (postId, commentText) => {
       const trimmed = String(commentText || '').trim();
       if (!postId || !trimmed) return null;
-      const targetPost = (alumniPostsRef.current || []).find((p) => p.id === postId);
       const newComment = {
         id: `acmt-${Date.now()}`,
         authorId: currentUser?.id || 'guest',
@@ -1660,17 +1312,9 @@ export function AppDataProvider({ children }) {
           };
         })
       );
-      if (targetPost?.authorId && targetPost.authorId !== currentUser?.id) {
-        appendNotifications(targetPost.authorId, {
-          type: 'engagement',
-          title: `New comment on "${targetPost.title}"`,
-          description: `${newComment.author}: ${trimmed}`,
-          targetUrl: '/',
-        });
-      }
       return newComment;
     },
-    [currentUser, setAlumniPosts, appendNotifications]
+    [currentUser, setAlumniPosts]
   );
 
   const deleteAlumniPostComment = useCallback(
@@ -1702,606 +1346,221 @@ export function AppDataProvider({ children }) {
     [currentUser, setAlumniPosts]
   );
 
+  const fetchProjectById = useCallback(async (projectId) => {
+    const activeUser = currentUserRef.current;
+    if (!projectId || !activeUser) return null;
+    try {
+      const project = await getProjectDetailsApi(projectId, activeUser.id);
+      if (project) {
+        setProjects((prev) => {
+          const rest = prev.filter((item) => item.id !== project.id);
+          return [project, ...rest];
+        });
+      }
+      return project;
+    } catch (error) {
+      setProjectError(error?.message || 'Unable to load this project.');
+      return null;
+    }
+  }, []);
+
   const addProject = useCallback(
-    (projectInput) => {
-      const newProject = {
-        id: `proj-${Date.now()}`,
-        title: projectInput.title.trim(),
-        domain: projectInput.domain.trim(),
-        thumbnail: projectInput.thumbnail || null,
-        videoUrl: projectInput.videoUrl ? String(projectInput.videoUrl).trim() : '',
-        summary: projectInput.summary.trim(),
-        description: projectInput.description.trim(),
-        techStack: projectInput.techStack
-          .split(',')
-          .map((item) => item.trim())
-          .filter(Boolean),
-        team: [currentUser ? currentUser.name : 'Campus Contributor'],
-        githubUrl: projectInput.githubUrl.trim(),
-        deploymentUrl: projectInput.deploymentUrl.trim(),
-        ownerId: currentUser ? currentUser.id : 'guest',
-        likesCount: 0,
-        likedBy: [],
-        alumniSupport: Array.isArray(projectInput.alumniSupport)
-          ? projectInput.alumniSupport
-          : [],
-        updatedAt: new Date().toISOString().slice(0, 10),
-      };
-      setProjects((prev) => [newProject, ...prev]);
-      const creditedAlumniIds = (newProject.alumniSupport || [])
-        .map((s) => s.id)
-        .filter(Boolean);
-      if (creditedAlumniIds.length > 0) {
-        appendNotifications(creditedAlumniIds, {
-          type: 'project_interaction',
-          title: `Credited on "${newProject.title}"`,
-          description: `${currentUser?.name || 'A student'} published "${newProject.title}" with your alumni support attribution.`,
-          targetUrl: `/projects/${newProject.id}`,
-        });
-      }
-      const creditedSet = new Set(creditedAlumniIds);
-      const generalTargets = [
-        ...(studentsRef.current || []).map((s) => s.id),
-        ...(alumniRef.current || []).map((a) => a.id),
-      ].filter((id) => id && !creditedSet.has(id));
-      if (generalTargets.length > 0) {
-        appendNotifications(generalTargets, {
-          type: 'project_interaction',
-          title: `New project: "${newProject.title}"`,
-          description: `${currentUser?.name || 'A campus contributor'} published "${newProject.title}" in ${newProject.domain}.`,
-          targetUrl: `/projects/${newProject.id}`,
-        });
-      }
-      return newProject;
+    async (projectInput) => {
+      const activeUser = currentUserRef.current;
+      if (!activeUser) throw new Error('Authentication required.');
+      const created = await createProjectApi(projectInput, alumni, activeUser.id);
+      setProjects((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      return created;
     },
-    [currentUser, appendNotifications]
+    [alumni]
   );
 
   const likeProject = useCallback(
-    (projectId) => {
-      const actorId = currentUser?.id || 'guest';
-      const targetProj = (projectsRef.current || []).find((p) => p.id === projectId);
-      const wasLiked = Boolean(
-        targetProj && Array.isArray(targetProj.likedBy) && targetProj.likedBy.includes(actorId)
-      );
+    async (projectId) => {
+      const activeUser = currentUserRef.current;
+      if (!activeUser) throw new Error('Authentication required.');
+      const response = await toggleProjectLikeApi(projectId);
       setProjects((prev) =>
-        prev.map((project) => (project.id === projectId ? toggleItemLike(project, actorId) : project))
+        prev.map((project) =>
+          project.id === projectId
+            ? {
+                ...project,
+                likesCount: Number(response.likesCount || 0),
+                likedBy: response.liked ? [activeUser.id] : [],
+              }
+            : project
+        )
       );
-      if (!wasLiked && targetProj?.ownerId && targetProj.ownerId !== actorId) {
-        appendNotifications(targetProj.ownerId, {
-          type: 'engagement',
-          title: `New like on "${targetProj.title}"`,
-          description: `${currentUser?.name || 'A campus member'} liked your project.`,
-          targetUrl: `/projects/${targetProj.id}`,
-        });
-      }
+      return response;
     },
-    [currentUser?.id, currentUser?.name, setProjects, appendNotifications]
+    []
   );
 
   const joinProjectAsAlumni = useCallback(
-    (projectId, roleType = 'Mentored by') => {
+    async (projectId, roleType = 'Mentored by') => {
       const activeUser = currentUserRef.current;
       if (!activeUser || activeUser.role !== 'alumni' || !projectId) return null;
-      const targetProj = (projectsRef.current || []).find((p) => p.id === projectId);
-      const allowedRoles = ['Mentored by', 'Guided by', 'Funded by'];
-      const safeRole = allowedRoles.includes(roleType) ? roleType : 'Mentored by';
-      const entry = {
-        id: activeUser.id,
-        name: activeUser.name,
-        roleType: safeRole,
-        company: activeUser.company || '',
-        jobRole: activeUser.jobRole || '',
-        joinedAt: new Date().toISOString().slice(0, 10),
-      };
+      const updated = await upsertProjectAlumniSupportApi(projectId, roleType);
       setProjects((prev) =>
-        prev.map((project) => {
-          if (project.id !== projectId) return project;
-          const existing = Array.isArray(project.alumniSupport) ? project.alumniSupport : [];
-          const filtered = existing.filter((item) => item.id !== activeUser.id);
-          return {
-            ...project,
-            alumniSupport: [...filtered, entry],
-          };
-        })
+        prev.map((project) => (project.id === projectId ? updated : project))
       );
-      if (targetProj?.ownerId && targetProj.ownerId !== activeUser.id) {
-        appendNotifications(targetProj.ownerId, {
-          type: 'project_interaction',
-          title: `${safeRole} ${activeUser.name}`,
-          description: `${activeUser.name} joined your project "${targetProj.title}" (${safeRole}).`,
-          targetUrl: `/projects/${targetProj.id}`,
-        });
-      }
-      return entry;
+      return (
+        updated.alumniSupport.find((entry) => entry.id === activeUser.id) || null
+      );
     },
-    [setProjects, appendNotifications]
+    []
   );
 
   const leaveProjectAsAlumni = useCallback(
-    (projectId) => {
+    async (projectId) => {
       const activeUser = currentUserRef.current;
       if (!activeUser || activeUser.role !== 'alumni' || !projectId) return;
+      await removeProjectAlumniSupportApi(projectId);
       setProjects((prev) =>
-        prev.map((project) => {
-          if (project.id !== projectId) return project;
-          const existing = Array.isArray(project.alumniSupport) ? project.alumniSupport : [];
-          return {
-            ...project,
-            alumniSupport: existing.filter((item) => item.id !== activeUser.id),
-          };
-        })
+        prev.map((project) =>
+          project.id === projectId
+            ? {
+                ...project,
+                alumniSupport: (project.alumniSupport || []).filter(
+                  (entry) => entry.id !== activeUser.id
+                ),
+              }
+            : project
+        )
       );
     },
-    [setProjects]
+    []
   );
 
   const updateProject = useCallback(
-    (projectId, projectInput) => {
+    async (projectId, projectInput) => {
       const activeUser = currentUserRef.current;
-      let updatedProject = null;
+      if (!activeUser) throw new Error('Authentication required.');
+      const updated = await updateProjectApi(projectId, projectInput, alumni, activeUser.id);
       setProjects((prev) =>
-        prev.map((project) => {
-          if (project.id !== projectId) return project;
-          if (project.ownerId && (!activeUser || project.ownerId !== activeUser.id)) {
-            return project;
-          }
-          const techList = Array.isArray(projectInput.techStack)
-            ? projectInput.techStack
-            : String(projectInput.techStack || '')
-                .split(',')
-                .map((item) => item.trim())
-                .filter(Boolean);
-          updatedProject = {
-            ...project,
-            title: String(projectInput.title || '').trim(),
-            domain: String(projectInput.domain || '').trim(),
-            thumbnail: projectInput.thumbnail || null,
-            videoUrl: projectInput.videoUrl ? String(projectInput.videoUrl).trim() : '',
-            summary: String(projectInput.summary || '').trim(),
-            description: String(projectInput.description || '').trim(),
-            techStack: techList,
-            githubUrl: String(projectInput.githubUrl || '').trim(),
-            deploymentUrl: String(projectInput.deploymentUrl || '').trim(),
-            alumniSupport: Array.isArray(projectInput.alumniSupport)
-              ? projectInput.alumniSupport
-              : Array.isArray(project.alumniSupport)
-              ? project.alumniSupport
-              : [],
-            updatedAt: new Date().toISOString().slice(0, 10),
-          };
-          return updatedProject;
-        })
+        prev.map((project) => (project.id === projectId ? updated : project))
       );
-      return updatedProject;
+      return updated;
     },
-    [setProjects]
+    [alumni]
   );
 
   const deleteProject = useCallback(
-    (projectId) => {
-      setProjects((prev) => {
-        const target = prev.find((p) => p.id === projectId);
-        if (target && target.ownerId && currentUser && target.ownerId !== currentUser.id) {
-          return prev;
-        }
-        return prev.filter((p) => p.id !== projectId);
-      });
+    async (projectId) => {
+      await deleteProjectApi(projectId);
+      setProjects((prev) => prev.filter((project) => project.id !== projectId));
     },
-    [currentUser]
+    []
   );
 
   const addQuestion = useCallback(
-    (questionInput) => {
-      if (currentUser?.role === 'alumni') {
-        return null;
-      }
-      const newQuestion = {
-        id: `q-${Date.now()}`,
-        title: questionInput.title.trim(),
-        body: questionInput.body.trim(),
-        tag: questionInput.tag,
-        author: currentUser ? currentUser.name : 'Campus Visitor',
-        authorRole: currentUser ? currentUser.roleLabel : 'Guest',
-        createdAt: new Date().toISOString().slice(0, 10),
-        upvotes: 1,
-        answers: [],
-      };
-      setQuestions((prev) => [newQuestion, ...prev]);
-      const alumniIds = (alumniRef.current || []).map((a) => a.id);
-      appendNotifications(alumniIds, {
-        type: 'engagement',
-        title: `New Q&A Question (${newQuestion.tag})`,
-        description: `${newQuestion.author} asked: ${newQuestion.title}`,
-        targetUrl: '/questions',
-      });
-      return newQuestion;
+    async (questionInput) => {
+      if (currentUser?.role !== 'student') return null;
+      const created = await createQuestionApi(questionInput);
+      setQuestions((prev) => [created, ...prev]);
+      return created;
     },
-    [currentUser, appendNotifications]
+    [currentUser?.role]
   );
 
-  const upvoteQuestion = useCallback((questionId) => {
+  const updateQuestion = useCallback(async (questionId, questionInput) => {
+    const updated = await updateQuestionApi(questionId, questionInput);
+    setQuestions((prev) => prev.map((question) => (
+      question.id === questionId ? updated : question
+    )));
+    return updated;
+  }, []);
+
+  const deleteQuestion = useCallback(async (questionId) => {
+    await deleteQuestionApi(questionId);
+    setQuestions((prev) => prev.filter((question) => question.id !== questionId));
+    setQuestionPage((prev) => {
+      const totalElements = Math.max(0, prev.totalElements - 1);
+      return {
+        ...prev,
+        totalElements,
+        totalPages: Math.ceil(totalElements / Math.max(1, prev.size)),
+      };
+    });
+  }, []);
+
+  const upvoteQuestion = useCallback(async (questionId) => {
+    const response = await toggleQuestionUpvoteApi(questionId);
     setQuestions((prev) =>
-      prev.map((q) => (q.id === questionId ? { ...q, upvotes: q.upvotes + 1 } : q))
+      prev.map((q) =>
+        q.id === questionId
+          ? { ...q, upvotes: response.upvotesCount, upvotedByViewer: response.upvoted }
+          : q
+      )
     );
+    return response;
   }, []);
 
   const addAnswer = useCallback(
-    (questionId, answerText) => {
-      const targetQuestion = (questionsRef.current || []).find((q) => q.id === questionId);
-      const newAnswer = {
-        id: `ans-${Date.now()}`,
-        author: currentUser ? currentUser.name : 'Campus Member',
-        authorRole: currentUser ? currentUser.roleLabel : 'Student',
-        body: answerText.trim(),
-        createdAt: new Date().toISOString().slice(0, 10),
+    async (questionId, answerText) => {
+      const created = await addQuestionAnswerApi(questionId, answerText);
+      const answer = {
+        id: created.id,
+        authorId: created.authorUserId || '',
+        author: created.authorName || '',
+        authorRole: created.authorRoleLabel || '',
+        authorAvatar: created.authorAvatarUrl || '',
+        body: created.body || '',
+        createdAt: created.createdAt || '',
+        updatedAt: created.updatedAt || '',
+        canDelete: Boolean(created.canDelete),
       };
       setQuestions((prev) =>
         prev.map((q) =>
-          q.id === questionId ? { ...q, answers: [...q.answers, newAnswer] } : q
+          q.id === questionId ? { ...q, answers: [...(q.answers || []), answer] } : q
         )
       );
-      if (targetQuestion?.author) {
-        const questionAuthor = findMemberProfile('', targetQuestion.author);
-        if (questionAuthor?.id && questionAuthor.id !== currentUser?.id) {
-          appendNotifications(questionAuthor.id, {
-            type: 'engagement',
-            title: `New answer on your question`,
-            description: `${newAnswer.author} answered "${targetQuestion.title}"`,
-            targetUrl: '/questions',
-          });
-        }
-      }
-      return newAnswer;
+      return answer;
     },
-    [currentUser, findMemberProfile, appendNotifications]
+    []
   );
 
-  const submitHackathonApplication = useCallback((appInput) => {
-    const chosenDomain = (appInput.domain || appInput.track || '').trim();
-    const newApp = {
-      id: `app-${Date.now()}`,
-      hackathonId: appInput.hackathonId || `custom-${Date.now()}`,
-      hackathonTitle: appInput.hackathonTitle.trim(),
-      hackathonUrl: (appInput.hackathonUrl || '').trim(),
-      teamFinderDeadline: appInput.teamFinderDeadline || '',
-      otherInfo: (appInput.otherInfo || '').trim(),
-      teamName: appInput.teamName.trim(),
-      leadName: appInput.leadName.trim(),
-      leadEmail: appInput.leadEmail.trim(),
-      track: chosenDomain,
-      domain: chosenDomain,
-      projectType: (appInput.projectType || '').trim(),
-      memberCount: Number(appInput.memberCount),
-      pitch: appInput.pitch.trim(),
-      status: 'Pending',
-      visibility: appInput.visibility || 'public',
-      targetDepartments:
-        appInput.visibility === 'department' && Array.isArray(appInput.targetDepartments)
-          ? appInput.targetDepartments
-          : [],
-      submittedById: currentUser?.id || '',
-      submittedAt: new Date().toISOString().slice(0, 10),
-    };
-    setApplications((prev) => [newApp, ...prev]);
-    const studentTargets = (studentsRef.current || []).map((s) => s.id);
-    appendNotifications(studentTargets, {
-      type: 'hackathon_event',
-      title: `Hackathon Team Search: ${newApp.hackathonTitle}`,
-      description: `${newApp.leadName} (${newApp.teamName}) is looking for teammates in ${newApp.domain || 'Hackathon'}.`,
-      targetUrl: '/hackathons',
-    });
-    return newApp;
-  }, [currentUser, appendNotifications]);
-
-  const updateApplicationStatus = useCallback((applicationId, nextStatus) => {
-    setApplications((prev) =>
-      prev.map((app) => (app.id === applicationId ? { ...app, status: nextStatus } : app))
-    );
+  const deleteQuestionAnswer = useCallback(async (questionId, answerId) => {
+    await deleteQuestionAnswerApi(questionId, answerId);
+    setQuestions((prev) => prev.map((question) => (
+      question.id === questionId
+        ? { ...question, answers: question.answers.filter((answer) => answer.id !== answerId) }
+        : question
+    )));
   }, []);
 
-  const deleteHackathonApplication = useCallback(
-    (applicationId) => {
-      setApplications((prev) => {
-        const target = prev.find((app) => app.id === applicationId);
-        if (target && !isApplicationOwner(target, currentUser)) {
-          return prev;
-        }
-        return prev.filter((app) => app.id !== applicationId);
-      });
-    },
-    [currentUser]
-  );
+  const createHackathonTeamPost = useCallback(async (input) => {
+    const activeUser = currentUserRef.current;
+    const created = await createTeamPostApi(activeUser?.role, input);
+    await refreshHackathons();
+    return created;
+  }, [refreshHackathons]);
 
-  const peers = useMemo(() => {
-    if (!currentUser?.id || !peersByUser || typeof peersByUser !== 'object') {
-      return {};
-    }
-    return peersByUser[currentUser.id] || {};
-  }, [peersByUser, currentUser]);
+  const requestToJoinHackathonTeam = useCallback(async (teamPostId, message = '') => {
+    const activeUser = currentUserRef.current;
+    const request = await requestToJoinApi(activeUser?.role, teamPostId, message);
+    await refreshHackathons();
+    return request;
+  }, [refreshHackathons]);
 
-  const sendPeerRequest = useCallback(
-    (targetId) => {
-      if (!currentUser?.id || !targetId || currentUser.id === targetId) return false;
-      let sent = false;
-      setPeersByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-        const userPeers = safePrev[currentUser.id] ? { ...safePrev[currentUser.id] } : {};
-        if (userPeers[targetId]) return safePrev;
+  const fetchHackathonTeamJoinRequests = useCallback(async (teamPostId) => {
+    const activeUser = currentUserRef.current;
+    return listTeamJoinRequestsApi(activeUser?.role, teamPostId);
+  }, []);
 
-        userPeers[targetId] = 'pending';
-        safePrev[currentUser.id] = userPeers;
+  const reviewHackathonTeamJoinRequest = useCallback(async (requestId, status) => {
+    const activeUser = currentUserRef.current;
+    const updated = await reviewJoinRequestApi(activeUser?.role, requestId, status);
+    await refreshHackathons();
+    return updated;
+  }, [refreshHackathons]);
 
-        const targetPeers = safePrev[targetId] ? { ...safePrev[targetId] } : {};
-        targetPeers[currentUser.id] = 'incoming';
-        safePrev[targetId] = targetPeers;
-
-        sent = true;
-        return safePrev;
-      });
-      if (sent) {
-        appendNotifications(targetId, {
-          type: 'connection_request',
-          title: 'New connection request',
-          description: `${currentUser.name} sent you a connection request.`,
-          targetUrl:
-            currentUser.role === 'alumni'
-              ? `/alumni/${currentUser.id}`
-              : currentUser.role === 'community'
-              ? `/communities/${currentUser.id}`
-              : `/students/${currentUser.id}`,
-        });
-      }
-      return sent;
-    },
-    [currentUser, setPeersByUser, appendNotifications]
-  );
-
-  const acceptConnectionRequest = useCallback(
-    (targetId) => {
-      if (!currentUser?.id || !targetId) return;
-      setPeersByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-        const userPeers = safePrev[currentUser.id] ? { ...safePrev[currentUser.id] } : {};
-        const targetPeers = safePrev[targetId] ? { ...safePrev[targetId] } : {};
-
-        userPeers[targetId] = 'connected';
-        targetPeers[currentUser.id] = 'connected';
-
-        safePrev[currentUser.id] = userPeers;
-        safePrev[targetId] = targetPeers;
-        return safePrev;
-      });
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const list = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-        const hasMatch = list.some(
-          (n) => n.type === 'connection_request' && n.actorId === targetId && !n.read
-        );
-        if (!hasMatch) return prev;
-        return {
-          ...safePrev,
-          [currentUser.id]: list.map((n) =>
-            n.type === 'connection_request' && n.actorId === targetId
-              ? { ...n, read: true }
-              : n
-          ),
-        };
-      });
-      appendNotifications(targetId, {
-        type: 'connection_accepted',
-        title: 'Connection request accepted',
-        description: `${currentUser.name} accepted your connection request.`,
-        targetUrl:
-          currentUser.role === 'alumni'
-            ? `/alumni/${currentUser.id}`
-            : `/students/${currentUser.id}`,
-      });
-    },
-    [currentUser, setPeersByUser, setNotificationsByUser, appendNotifications]
-  );
-
-  const removePeer = useCallback(
-    (targetId) => {
-      if (!currentUser?.id || !targetId) return;
-      setPeersByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? { ...prev } : {};
-        const userPeers = safePrev[currentUser.id] ? { ...safePrev[currentUser.id] } : {};
-        const targetPeers = safePrev[targetId] ? { ...safePrev[targetId] } : {};
-
-        delete userPeers[targetId];
-        delete targetPeers[currentUser.id];
-
-        safePrev[currentUser.id] = userPeers;
-        safePrev[targetId] = targetPeers;
-        return safePrev;
-      });
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const list = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-        const nextList = list.filter(
-          (n) => !(n.type === 'connection_request' && n.actorId === targetId)
-        );
-        if (nextList.length === list.length) return prev;
-        return {
-          ...safePrev,
-          [currentUser.id]: nextList,
-        };
-      });
-    },
-    [currentUser, setPeersByUser, setNotificationsByUser]
-  );
-
-  const sendMessage = useCallback(
-    ({ recipientId, studentId, alumniId, text }) => {
-      const targetId = recipientId || (currentUser?.id === studentId ? alumniId : studentId);
-      if (!currentUser?.id || !targetId) return null;
-      const trimmed = text.trim();
-      if (!trimmed) return null;
-
-      const threadKey = [currentUser.id, targetId].sort().join('__');
-      const now = new Date();
-      const timestamp = `${now.toISOString().slice(0, 10)} ${now.toTimeString().slice(0, 5)}`;
-      const newMessage = {
-        id: `msg-${Date.now()}`,
-        senderId: currentUser.id,
-        senderName: currentUser.name,
-        senderRole: currentUser.role,
-        text: trimmed,
-        createdAt: timestamp,
-      };
-
-      setMessagesByThread((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const existing = Array.isArray(safePrev[threadKey]) ? safePrev[threadKey] : [];
-        return {
-          ...safePrev,
-          [threadKey]: [...existing, newMessage],
-        };
-      });
-
-      appendNotifications(targetId, {
-        type: 'message',
-        title: `New message from ${currentUser.name}`,
-        description: trimmed,
-        timestamp,
-        targetUrl: `/messages?to=${currentUser.id}`,
-      });
-
-      return newMessage;
-    },
-    [currentUser, setMessagesByThread, appendNotifications]
-  );
-
-  const deleteMessage = useCallback(
-    (recipientId, messageId) => {
-      if (!currentUser?.id || !recipientId || !messageId) return;
-      const threadKey = [currentUser.id, recipientId].sort().join('__');
-      setMessagesByThread((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const existing = Array.isArray(safePrev[threadKey]) ? safePrev[threadKey] : [];
-        const nextThread = existing.filter((m) => m.id !== messageId);
-        return {
-          ...safePrev,
-          [threadKey]: nextThread,
-        };
-      });
-    },
-    [currentUser, setMessagesByThread]
-  );
-
-  const clearThreadHistory = useCallback(
-    (recipientId) => {
-      if (!currentUser?.id || !recipientId) return;
-      const threadKey = [currentUser.id, recipientId].sort().join('__');
-      setMessagesByThread((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        if (!safePrev[threadKey]) return safePrev;
-        const next = { ...safePrev };
-        delete next[threadKey];
-        return next;
-      });
-    },
-    [currentUser, setMessagesByThread]
-  );
-
-  const notifications = useMemo(() => {
-    if (
-      !currentUser?.id ||
-      currentUser.role === 'admin' ||
-      !notificationsByUser ||
-      typeof notificationsByUser !== 'object'
-    ) {
-      return [];
-    }
-    const rawList = Array.isArray(notificationsByUser[currentUser.id])
-      ? notificationsByUser[currentUser.id]
-      : [];
-    if (currentUser.role === 'alumni') {
-      return rawList.filter(
-        (item) =>
-          item.type !== 'hackathon_event' &&
-          !String(item.targetUrl || '').startsWith('/hackathons') &&
-          !String(item.targetUrl || '').startsWith('/communities')
-      );
-    }
-    if (currentUser.role === 'community') {
-      return rawList.filter(
-        (item) =>
-          item.communityId === currentUser.id ||
-          String(item.id || '').startsWith(`init-com-${currentUser.id}`) ||
-          String(item.targetUrl || '').startsWith('/profile') ||
-          String(item.targetUrl || '').startsWith(`/communities/${currentUser.id}`)
-      );
-    }
-    return rawList;
-  }, [currentUser, notificationsByUser]);
-
-  const unreadNotificationsCount = useMemo(
-    () => notifications.filter((item) => !item.read).length,
-    [notifications]
-  );
-
-  const markNotificationAsRead = useCallback(
-    (notificationId) => {
-      if (!currentUser?.id || !notificationId) return;
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const existing = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-        return {
-          ...safePrev,
-          [currentUser.id]: existing.map((item) =>
-            item.id === notificationId ? { ...item, read: true } : item
-          ),
-        };
-      });
-    },
-    [currentUser?.id, setNotificationsByUser]
-  );
-
-  const toggleNotificationRead = useCallback(
-    (notificationId) => {
-      if (!currentUser?.id || !notificationId) return;
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const existing = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-        return {
-          ...safePrev,
-          [currentUser.id]: existing.map((item) =>
-            item.id === notificationId ? { ...item, read: !item.read } : item
-          ),
-        };
-      });
-    },
-    [currentUser?.id, setNotificationsByUser]
-  );
-
-  const markAllNotificationsAsRead = useCallback(() => {
-    if (!currentUser?.id) return;
-    setNotificationsByUser((prev) => {
-      const safePrev = prev && typeof prev === 'object' ? prev : {};
-      const existing = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-      return {
-        ...safePrev,
-        [currentUser.id]: existing.map((item) => ({ ...item, read: true })),
-      };
-    });
-  }, [currentUser?.id, setNotificationsByUser]);
-
-  const deleteNotification = useCallback(
-    (notificationId) => {
-      if (!currentUser?.id || !notificationId) return;
-      setNotificationsByUser((prev) => {
-        const safePrev = prev && typeof prev === 'object' ? prev : {};
-        const existing = Array.isArray(safePrev[currentUser.id]) ? safePrev[currentUser.id] : [];
-        return {
-          ...safePrev,
-          [currentUser.id]: existing.filter((item) => item.id !== notificationId),
-        };
-      });
-    },
-    [currentUser?.id, setNotificationsByUser]
-  );
+  const closeHackathonTeamPost = useCallback(async (teamPostId) => {
+    const activeUser = currentUserRef.current;
+    const closed = await closeTeamPostApi(activeUser?.role, teamPostId);
+    await refreshHackathons();
+    return closed;
+  }, [refreshHackathons]);
 
   const activeStudents = useMemo(
     () =>
@@ -3393,14 +2652,6 @@ export function AppDataProvider({ children }) {
         )
       );
 
-      appendNotifications(targetReq.requesterUserId, {
-        type: 'announcement',
-        communityId: newCommunityId,
-        title: `Community approved: ${targetReq.communityName}`,
-        description: `Your community request for ${targetReq.communityName} was approved. You have been assigned as Initial Community Manager, and the dedicated community account (${normalizedCommunityEmail}) is now active.`,
-        targetUrl: `/communities/${newCommunityId}`,
-      });
-
       recordAdminActivity({
         actionType: 'COMMUNITY_REQUEST_APPROVED',
         targetUser: {
@@ -3418,7 +2669,6 @@ export function AppDataProvider({ children }) {
       setCommunities,
       setCommunityCredentials,
       setCommunityRequests,
-      appendNotifications,
       recordAdminActivity,
     ]
   );
@@ -3479,13 +2729,6 @@ export function AppDataProvider({ children }) {
         )
       );
 
-      appendNotifications(targetReq.requesterUserId, {
-        type: 'announcement',
-        title: `Community request rejected: ${targetReq.communityName}`,
-        description: `Your community request was rejected. Reason: ${trimmedReason}`,
-        targetUrl: '/communities',
-      });
-
       recordAdminActivity({
         actionType: 'COMMUNITY_REQUEST_REJECTED',
         targetUser: {
@@ -3498,7 +2741,7 @@ export function AppDataProvider({ children }) {
         details: `Rejected community creation request submitted by ${targetReq.requesterName}.`,
       });
     },
-    [setCommunityRequests, appendNotifications, recordAdminActivity]
+    [setCommunityRequests, recordAdminActivity]
   );
 
   const updateManagedCommunityProfile = useCallback(
@@ -3772,24 +3015,6 @@ export function AppDataProvider({ children }) {
 
       setOfficialAnnouncements((prev) => [newAnnouncement, ...(Array.isArray(prev) ? prev : [])]);
 
-      const recipientIds = resolveAnnouncementNotificationRecipients({
-        targetAudience,
-        targetBranches,
-        students: studentsRef.current || [],
-        alumni: alumniRef.current || [],
-      });
-
-      if (recipientIds.length > 0) {
-        appendNotifications(recipientIds, {
-          type: 'announcement',
-          title: `Official Announcement: ${newAnnouncement.title}`,
-          description: newAnnouncement.content,
-          actorName: actor.name || 'Vistara Administration',
-          actorRole: 'Campus Administration',
-          targetUrl: '/',
-        });
-      }
-
       recordAdminActivity({
         actionType: 'OFFICIAL_ANNOUNCEMENT_PUBLISHED',
         targetUser: {
@@ -3801,12 +3026,12 @@ export function AppDataProvider({ children }) {
         details: `Published official announcement (${formatAnnouncementAudienceSummary(
           targetAudience,
           targetBranches
-        )}). Notified ${recipientIds.length} recipient(s).`,
+        )}).`,
       });
 
       return newAnnouncement;
     },
-    [setOfficialAnnouncements, appendNotifications, recordAdminActivity]
+    [setOfficialAnnouncements, recordAdminActivity]
   );
 
   const adminUpdateOfficialAnnouncement = useCallback(
@@ -4014,9 +3239,6 @@ export function AppDataProvider({ children }) {
     [setOfficialAnnouncements, setAlumniPosts, setCommunityUpdates, recordAdminActivity]
   );
 
-  const hasConfiguredAdmin =
-    Array.isArray(adminAccounts) && adminAccounts.some((acc) => !acc?.deletedAt);
-
   const visibleOfficialAnnouncements = useMemo(
     () => getVisibleOfficialAnnouncementsForUser(officialAnnouncements, currentUser),
     [officialAnnouncements, currentUser]
@@ -4025,25 +3247,24 @@ export function AppDataProvider({ children }) {
   const value = useMemo(
     () => ({
       currentUser,
-      loginAsRole,
+      authSession,
+      authLoading,
+      loginMember,
       loginAdmin,
-      hasConfiguredAdmin,
-      registerUser,
+      registerMember,
+      refreshCurrentUser,
       logout,
       updateCurrentUserProfile,
+      addProfileCertificate,
+      deleteProfileCertificate,
+      addProfileExperience,
+      deleteProfileExperience,
       uploadStudentResume,
       updateStudentProfessionalLinks,
       updateProfessionalLinks: updateStudentProfessionalLinks,
       alumni: activeAlumni,
       students: activeStudents,
-      addStudent,
-      addAlumni,
       communities: activeCommunities,
-      communityRequests: safeCommunityRequests,
-      submitCommunityRequest,
-      adminApproveCommunityRequest,
-      adminRejectCommunityRequest,
-      updateManagedCommunityProfile,
       adminUsers,
       adminActivityLogs,
       adminCreateUser,
@@ -4056,9 +3277,6 @@ export function AppDataProvider({ children }) {
       adminBulkUpdateStudentVerification,
       adminApproveAlumni,
       adminRejectAlumni,
-      joinCommunity,
-      leaveCommunity,
-      fetchCommunityById,
       officialAnnouncements: visibleOfficialAnnouncements,
       adminCreateOfficialAnnouncement,
       adminUpdateOfficialAnnouncement,
@@ -4077,6 +3295,10 @@ export function AppDataProvider({ children }) {
       addAlumniPostComment,
       deleteAlumniPostComment,
       projects,
+      projectLoading,
+      projectError,
+      refreshProjects,
+      fetchProjectById,
       addProject,
       updateProject,
       likeProject,
@@ -4084,54 +3306,51 @@ export function AppDataProvider({ children }) {
       leaveProjectAsAlumni,
       deleteProject,
       questions,
+      questionLoading,
+      questionError,
+      questionPage,
+      refreshQuestions,
       addQuestion,
+      updateQuestion,
+      deleteQuestion,
       upvoteQuestion,
       addAnswer,
+      deleteQuestionAnswer,
       hackathons,
+      hackathonLoading,
+      hackathonError,
+      refreshHackathons,
       fetchHackathonById,
-      applications,
-      submitHackathonApplication,
-      updateApplicationStatus,
-      deleteHackathonApplication,
+      teamPosts,
+      myTeamPosts,
+      myJoinRequests,
+      teamPostPage,
+      createHackathonTeamPost,
+      requestToJoinHackathonTeam,
+      fetchHackathonTeamJoinRequests,
+      reviewHackathonTeamJoinRequest,
+      closeHackathonTeamPost,
       toggleTeammateStatus,
-      peers,
-      sendPeerRequest,
-      sendConnectionRequest: sendPeerRequest,
-      acceptConnectionRequest,
-      rejectConnectionRequest: removePeer,
-      cancelConnectionRequest: removePeer,
-      removePeer,
-      messagesByThread,
-      sendMessage,
-      deleteMessage,
-      clearThreadHistory,
-      notifications,
-      unreadNotificationsCount,
-      markNotificationAsRead,
-      toggleNotificationRead,
-      markAllNotificationsAsRead,
-      deleteNotification,
     }),
     [
       currentUser,
-      loginAsRole,
+      authSession,
+      authLoading,
+      loginMember,
       loginAdmin,
-      hasConfiguredAdmin,
-      registerUser,
+      registerMember,
+      refreshCurrentUser,
       logout,
       updateCurrentUserProfile,
+      addProfileCertificate,
+      deleteProfileCertificate,
+      addProfileExperience,
+      deleteProfileExperience,
       uploadStudentResume,
       updateStudentProfessionalLinks,
       activeAlumni,
       activeStudents,
-      addStudent,
-      addAlumni,
       activeCommunities,
-      safeCommunityRequests,
-      submitCommunityRequest,
-      adminApproveCommunityRequest,
-      adminRejectCommunityRequest,
-      updateManagedCommunityProfile,
       adminUsers,
       adminActivityLogs,
       adminCreateUser,
@@ -4144,9 +3363,6 @@ export function AppDataProvider({ children }) {
       adminBulkUpdateStudentVerification,
       adminApproveAlumni,
       adminRejectAlumni,
-      joinCommunity,
-      leaveCommunity,
-      fetchCommunityById,
       visibleOfficialAnnouncements,
       adminCreateOfficialAnnouncement,
       adminUpdateOfficialAnnouncement,
@@ -4165,6 +3381,10 @@ export function AppDataProvider({ children }) {
       addAlumniPostComment,
       deleteAlumniPostComment,
       projects,
+      projectLoading,
+      projectError,
+      refreshProjects,
+      fetchProjectById,
       addProject,
       updateProject,
       likeProject,
@@ -4172,34 +3392,41 @@ export function AppDataProvider({ children }) {
       leaveProjectAsAlumni,
       deleteProject,
       questions,
+      questionLoading,
+      questionError,
+      questionPage,
+      refreshQuestions,
       addQuestion,
+      updateQuestion,
+      deleteQuestion,
       upvoteQuestion,
       addAnswer,
+      deleteQuestionAnswer,
       hackathons,
+      hackathonLoading,
+      hackathonError,
+      refreshHackathons,
       fetchHackathonById,
-      applications,
-      submitHackathonApplication,
-      updateApplicationStatus,
-      deleteHackathonApplication,
+      teamPosts,
+      myTeamPosts,
+      myJoinRequests,
+      teamPostPage,
+      createHackathonTeamPost,
+      requestToJoinHackathonTeam,
+      fetchHackathonTeamJoinRequests,
+      reviewHackathonTeamJoinRequest,
+      closeHackathonTeamPost,
       toggleTeammateStatus,
-      peers,
-      sendPeerRequest,
-      acceptConnectionRequest,
-      removePeer,
-      messagesByThread,
-      sendMessage,
-      deleteMessage,
-      clearThreadHistory,
-      notifications,
-      unreadNotificationsCount,
-      markNotificationAsRead,
-      toggleNotificationRead,
-      markAllNotificationsAsRead,
-      deleteNotification,
     ]
   );
 
-  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
+  return (
+    <AppDataContext.Provider value={value}>
+      <NotificationProvider currentUser={currentUser}>
+        <ConnectionProvider currentUser={currentUser}>{children}</ConnectionProvider>
+      </NotificationProvider>
+    </AppDataContext.Provider>
+  );
 }
 
 export function useAppData() {

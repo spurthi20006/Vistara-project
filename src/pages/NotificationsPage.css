@@ -177,6 +177,14 @@
   gap: var(--space-3);
 }
 
+.notifications-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
 @media (min-width: 640px) {
   .notifications-empty-card {
     padding: var(--space-10) var(--space-6);

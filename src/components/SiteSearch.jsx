@@ -1,49 +1,93 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppData } from '../context/AppDataContext';
+import { canDiscoverUsers, userDiscoveryService } from '../services/userDiscoveryService';
 import { useKeyboardNav } from '../hooks/useKeyboardNav';
 import './SiteSearch.css';
 
 export function SiteSearch({ onNavigate }) {
-  const { alumni, students, communities, hackathons, projects, questions, currentUser } = useAppData();
+  const { communities, hackathons, projects, questions, currentUser } = useAppData();
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
+  const [peopleSearch, setPeopleSearch] = useState({
+    query: '',
+    items: [],
+    loading: false,
+    error: '',
+  });
   const wrapperRef = useRef(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed || !canDiscoverUsers(currentUser?.role)) {
+      setPeopleSearch({ query: trimmed.toLowerCase(), items: [], loading: false, error: '' });
+      return undefined;
+    }
+
+    let cancelled = false;
+    setPeopleSearch({
+      query: trimmed.toLowerCase(),
+      items: [],
+      loading: true,
+      error: '',
+    });
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const [studentPage, alumniPage] = await Promise.all([
+          userDiscoveryService.listStudents(currentUser.role, { search: trimmed, page: 0, size: 5 }),
+          userDiscoveryService.listAlumni(currentUser.role, { search: trimmed, page: 0, size: 5 }),
+        ]);
+        if (cancelled) return;
+        const people = [
+          ...studentPage.content.map((item) => ({
+            id: item.id,
+            category: 'Student',
+            title: item.name,
+            subtitle: `${item.year || 'Student'} · ${item.department}`,
+            to: `/students/${item.id}`,
+          })),
+          ...alumniPage.content.map((item) => ({
+            id: item.id,
+            category: 'Alumni',
+            title: item.name,
+            subtitle: `${item.role || 'Alumni'}${item.company ? ` at ${item.company}` : ''}`,
+            to: `/alumni/${item.id}`,
+          })),
+        ];
+        setPeopleSearch({
+          query: trimmed.toLowerCase(),
+          items: people,
+          loading: false,
+          error: '',
+        });
+      } catch (error) {
+        if (!cancelled) {
+          setPeopleSearch({
+            query: trimmed.toLowerCase(),
+            items: [],
+            loading: false,
+            error: error.message || 'Could not search Student and Alumni profiles.',
+          });
+        }
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, currentUser?.role]);
 
   const results = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return [];
 
-    const matches = [];
+    const matches =
+      peopleSearch.query === trimmed ? [...peopleSearch.items] : [];
 
-    alumni.forEach((item) => {
-      const haystack = `${item.name} ${item.company} ${item.role} ${item.department} ${item.skills.join(' ')}`.toLowerCase();
-      if (haystack.includes(trimmed)) {
-        matches.push({
-          id: item.id,
-          category: 'Alumni',
-          title: item.name,
-          subtitle: `${item.role} at ${item.company}`,
-          to: `/alumni/${item.id}`,
-        });
-      }
-    });
-
-    students.forEach((item) => {
-      const haystack = `${item.name} ${item.year} ${item.department} ${item.skills.join(' ')}`.toLowerCase();
-      if (haystack.includes(trimmed)) {
-        matches.push({
-          id: item.id,
-          category: 'Student',
-          title: item.name,
-          subtitle: `${item.year} · ${item.department}`,
-          to: `/students/${item.id}`,
-        });
-      }
-    });
-
-    if (currentUser?.role !== 'alumni') {
+    if (currentUser?.role === 'student') {
       communities.forEach((item) => {
         const haystack = `${item.name} ${item.category} ${item.description}`.toLowerCase();
         if (haystack.includes(trimmed)) {
@@ -98,7 +142,15 @@ export function SiteSearch({ onNavigate }) {
     });
 
     return matches.slice(0, 10);
-  }, [query, alumni, students, communities, hackathons, projects, questions, currentUser?.role]);
+  }, [
+    query,
+    peopleSearch,
+    communities,
+    hackathons,
+    projects,
+    questions,
+    currentUser?.role,
+  ]);
 
   const handleSelectItem = useCallback(
     (index) => {
@@ -172,7 +224,17 @@ export function SiteSearch({ onNavigate }) {
 
       {showDropdown && (
         <div id="site-search-results" className="site-search-dropdown" role="listbox">
-          {results.length === 0 ? (
+          {peopleSearch.loading &&
+          peopleSearch.query === query.trim().toLowerCase() &&
+          results.length === 0 ? (
+            <div className="site-search-empty" role="status">
+              Searching people...
+            </div>
+          ) : peopleSearch.error && peopleSearch.query === query.trim().toLowerCase() && results.length === 0 ? (
+            <div className="site-search-empty" role="alert">
+              {peopleSearch.error}
+            </div>
+          ) : results.length === 0 ? (
             <div className="site-search-empty" role="status">
               No results found for &ldquo;{query.trim()}&rdquo;
             </div>

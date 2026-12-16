@@ -18,5 +18,8 @@ desktop.ini
 .env.local
 .env.*.local
 
+# Local test environment
+.env.test
+
 # Logs
 npm-debug.log*

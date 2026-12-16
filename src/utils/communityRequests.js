@@ -1,8 +1,5 @@
 import { isValidEmail } from './userManagement.js';
 
-export const COMMUNITY_REQUESTS_STORAGE_KEY = 'vistara-community-requests-v1';
-export const COMMUNITY_CREDENTIALS_STORAGE_KEY = 'vistara-community-credentials-v1';
-
 export const COMMUNITY_REQUEST_STATUS = {
   PENDING: 'PENDING',
   APPROVED: 'APPROVED',
@@ -55,6 +52,7 @@ export function canManageCommunity(community, user) {
   if (user.role === 'community') {
     return (
       community.id === user.id ||
+      (Boolean(user.communityId) && community.id === user.communityId) ||
       (Boolean(community.email) &&
         Boolean(user.email) &&
         community.email.trim().toLowerCase() === user.email.trim().toLowerCase())
@@ -150,39 +148,37 @@ export function validateCommunityRequestForm(
   formData,
   {
     requesterEmail = '',
-    existingUsers = [],
-    existingRequests = [],
   } = {}
 ) {
   const errors = {};
 
   const name = String(formData?.communityName || '').trim();
-  if (name.length < 3) {
-    errors.communityName = 'Enter a community name (at least 3 characters).';
+  if (name.length < 2 || name.length > 150) {
+    errors.communityName = 'Community name must be between 2 and 150 characters.';
   }
 
   const category = String(formData?.category || '').trim();
-  if (!category) {
-    errors.category = 'Select or specify a community category.';
+  if (!category || category.length > 80) {
+    errors.category = 'Select a community category of no more than 80 characters.';
   }
 
   const description = String(formData?.description || '').trim();
-  if (description.length < 15) {
-    errors.description = 'Provide a clear community description (at least 15 characters).';
+  if (description.length < 20 || description.length > 2000) {
+    errors.description = 'Description must be between 20 and 2000 characters.';
   }
 
   const purpose = String(formData?.purpose || '').trim();
-  if (purpose.length < 10) {
-    errors.purpose = 'Describe the purpose and objectives (at least 10 characters).';
+  if (purpose.length < 10 || purpose.length > 2000) {
+    errors.purpose = 'Purpose must be between 10 and 2000 characters.';
   }
 
   const proposedActivities = String(formData?.proposedActivities || '').trim();
-  if (proposedActivities.length < 10) {
-    errors.proposedActivities = 'List proposed activities (at least 10 characters).';
+  if (proposedActivities.length < 10 || proposedActivities.length > 2000) {
+    errors.proposedActivities = 'Proposed activities must be between 10 and 2000 characters.';
   }
 
   const logoUrl = String(formData?.logo || '').trim();
-  if (logoUrl && !/^(https?:\/\/|\/images\/|data:image\/)/i.test(logoUrl)) {
+  if (logoUrl && !/^(https?:\/\/|\/images\/)/i.test(logoUrl)) {
     errors.logo = 'Enter a valid image URL (https://...) or leave blank to use an auto-monogram.';
   }
 
@@ -194,30 +190,13 @@ export function validateCommunityRequestForm(
   } else if (normalizedRequesterEmail && communityEmail === normalizedRequesterEmail) {
     errors.communityEmail =
       'Community email must be separate from your personal Vistara student email.';
-  } else {
-    const duplicateUser = (existingUsers || []).find(
-      (u) => !u.deletedAt && u.email && String(u.email).trim().toLowerCase() === communityEmail
-    );
-    if (duplicateUser) {
-      errors.communityEmail = `The email "${communityEmail}" is already registered to an existing ${duplicateUser.roleDisplay} account.`;
-    } else {
-      const duplicateRequest = (existingRequests || []).find(
-        (r) =>
-          r &&
-          normalizeCommunityRequestStatus(r) !== COMMUNITY_REQUEST_STATUS.REJECTED &&
-          String(r.communityEmail || '').trim().toLowerCase() === communityEmail
-      );
-      if (duplicateRequest) {
-        errors.communityEmail = `A community request using "${communityEmail}" is already ${duplicateRequest.status}.`;
-      }
-    }
   }
 
   const password = String(formData?.password || '');
   const confirmPassword = String(formData?.confirmPassword || '');
 
-  if (password.length < 8) {
-    errors.password = 'Community account password must be at least 8 characters long.';
+  if (password.length < 8 || password.length > 128) {
+    errors.password = 'Community password must be between 8 and 128 characters.';
   }
   if (confirmPassword !== password) {
     errors.confirmPassword = 'Passwords do not match.';

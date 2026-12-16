@@ -373,14 +373,14 @@ test('14. Source integration checks: shared CampusFeed reused by HomePage & Admi
   assert.equal(fs.existsSync(path.join(ROOT, 'src/components/admin/AnnouncementFormModal.jsx')), false);
   assert.equal(fs.existsSync(path.join(ROOT, 'src/components/admin/FeedPostDetailModal.jsx')), false);
 
-  // Shared CampusFeed renders Official Announcement badge, community identity, alumni posts, and shared post modal
-  assert.ok(campusFeed.includes("badgeLabel: 'Official Announcement'"));
-  assert.ok(campusFeed.includes('author: communityTitle'));
+  // Shared CampusFeed renders backend posts and uses the shared post modal
+  assert.ok(campusFeed.includes("isAnnouncement ? 'Official Announcement'"));
+  assert.ok(campusFeed.includes("post.communityName || 'Campus Community'"));
   assert.ok(campusFeed.includes('sortSharedFeedItems'));
-  assert.ok(campusFeed.includes('canUserViewAnnouncement(ann, currentUser)'));
-  assert.ok(campusFeed.includes('adminCreateOfficialAnnouncement'));
-  assert.ok(campusFeed.includes('adminUpdateOfficialAnnouncement'));
-  assert.ok(campusFeed.includes('adminDeleteOfficialAnnouncement'));
+  assert.ok(campusFeed.includes('feedService.getFeed'));
+  assert.ok(campusFeed.includes('feedService.createAnnouncement'));
+  assert.ok(campusFeed.includes('feedService.updatePost'));
+  assert.ok(campusFeed.includes('feedService.deletePost'));
   assert.ok(campusFeed.includes('ANNOUNCEMENT_AUDIENCES.STUDENTS'));
   assert.ok(campusFeed.includes('ANNOUNCEMENT_AUDIENCES.ALUMNI'));
   assert.ok(campusFeed.includes('ANNOUNCEMENT_AUDIENCES.BOTH'));
@@ -401,4 +401,42 @@ test('14. Source integration checks: shared CampusFeed reused by HomePage & Admi
 
   // Community dashboard enforces canUserPublishCommunityPost
   assert.ok(commDash.includes('canUserPublishCommunityPost'));
+});
+
+test('15. Dedicated feed service covers feed retrieval and mutations', () => {
+  const feedService = readSource('src/services/feedService.js');
+
+  assert.ok(feedService.includes("apiClient.get('/posts'"));
+  assert.ok(feedService.includes("apiClient.post('/posts/announcements'"));
+  assert.ok(feedService.includes("apiClient.post('/posts/alumni'"));
+  assert.ok(feedService.includes("apiClient.post('/posts/community'"));
+  assert.ok(feedService.includes('apiClient.put(`/posts/${postId}`'));
+  assert.ok(feedService.includes('apiClient.delete(`/posts/${postId}`'));
+  assert.ok(feedService.includes('apiClient.patch(`/posts/${postId}/pin`'));
+  assert.ok(feedService.includes('apiClient.post(`/posts/${postId}/like`'));
+  assert.ok(feedService.includes('apiClient.post(`/posts/${postId}/comments`,'));
+  assert.ok(feedService.includes('apiClient.delete(`/posts/${postId}/comments/${commentId}`'));
+});
+
+test('Main Campus Feed aggregates only backend posts and keeps Projects and Q&A separate', () => {
+  const campusFeed = readSource('src/components/CampusFeed.jsx');
+  const appContext = readSource('src/context/AppDataContext.jsx');
+  const projectsPage = readSource('src/pages/ProjectsPage.jsx');
+  const questionsPage = readSource('src/pages/QuestionsPage.jsx');
+  const aggregationStart = campusFeed.indexOf('const allFeedItems = useMemo(() => {');
+  const aggregationEnd = campusFeed.indexOf('const availableAlumniTags', aggregationStart);
+  const aggregation = campusFeed.slice(aggregationStart, aggregationEnd);
+
+  assert.ok(aggregationStart >= 0);
+  assert.ok(aggregationEnd > aggregationStart);
+  assert.match(campusFeed, /feedService\.getFeed\(\{ page: 0, size: 100 \}\)/);
+  assert.match(aggregation, /const backendItems = \(backendPosts \|\| \[\]\)\.map/);
+  assert.match(aggregation, /return sortSharedFeedItems\(backendItems\);/);
+  assert.doesNotMatch(aggregation, /\b(projects|questions)\b/);
+
+  assert.doesNotMatch(appContext, /useLocalStorage\('vistara-projects-v1', INITIAL_PROJECTS\)/);
+  assert.match(appContext, /createProjectApi/);
+  assert.doesNotMatch(appContext, /useState\(INITIAL_QUESTIONS\)/);
+  assert.match(projectsPage, /addProject/);
+  assert.match(questionsPage, /addQuestion/);
 });

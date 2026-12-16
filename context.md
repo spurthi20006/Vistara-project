@@ -1,32 +1,81 @@
-# Vistara Development Context
+# Vistara – Development Context
 
-## Date: 2026-12-13
+**Date:** 12 December 2026
 
-### Frontend Backend-Readiness Audit
-- Completed a full read-only source audit of the Vistara React/Vite frontend (`src/`, `scripts/`, `tests/`, `.env.example`, and legacy planning docs) ahead of Java 17 / Spring Boot 3 / PostgreSQL backend development.
-- Created `BACKEND_HANDOVER.md` in the repository root documenting architecture, auth/session gaps, roles and permissions, module audits, existing client data models, persistence behavior, feed/community/notification workflows, security gaps, postponed features, recommended integration sequence, and open architectural decisions.
-- No frontend source files or application behavior were modified.
+## Changes Made Today
 
-## Date: 2026-12-12
+### 1. Admin Login & Protected Admin Dashboard Shell
+- Added dedicated `/admin/login` page and protected `/admin` dashboard shell reusing Vistara's existing `AppDataContext` session mechanism without introducing external auth providers.
+- Implemented PBKDF2-SHA256 admin credential hashing/verification, role checks rejecting `STUDENT`, `ALUMNI`, and `COMMUNITY` accounts from admin login/routes, and a controlled CLI setup script (`npm run setup:admin`).
+- Added a subtle Admin Login link on the member login page while leaving existing member login and registration intact.
+- **Relevant files:** [adminAuth.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/adminAuth.js), [setup-admin.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/scripts/setup-admin.mjs), [AdminLoginPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AdminLoginPage.jsx), [AdminDashboardPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AdminDashboardPage.jsx), [AdminDashboardPage.css](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AdminDashboardPage.css), [LoginPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/LoginPage.jsx), [App.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/App.jsx), [AppDataContext.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/context/AppDataContext.jsx), [adminAuth.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/adminAuth.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence; `tests/adminAuth.test.mjs` passing).
 
-### Announcements & Shared Home Feed Refactor
-- **Shared Feed Component (`src/components/CampusFeed.jsx`)**:
-  - Extracted the Home Feed (`.campus-feed-section`, filter bar, `.feed-grid`, `.feed-card` layouts, media attachments, interactions, and modals) from `src/pages/HomePage.jsx` into a single reusable `CampusFeed` component.
-  - Mounted `<CampusFeed />` in `src/pages/HomePage.jsx` and `<CampusFeed isAdminSection />` in `src/components/admin/AnnouncementsFeedPanel.jsx` (rendered inside `AdminDashboardPage.jsx` under `section=announcements`).
-  - Removed the separate admin management table, KPI cards, activity panel, `AnnouncementFormModal.jsx`, and `FeedPostDetailModal.jsx` so Admin Announcements uses the exact same feed cards, author details, profile avatars, timestamps, attachments, and interactions as the Home Feed.
-- **Unified Post Composer & Official Announcement Targeting**:
-  - Extended the shared Home Feed post composer modal in `src/components/CampusFeed.jsx` to support Admin Official Announcements (`+ New Announcement` and `Edit` on existing official announcements) with title, schedule/timing, external URL/resource link, content, photo upload, video upload, file/PDF attachment, and pin toggle.
-  - Added audience selection (`STUDENTS`, `ALUMNI`, `BOTH`) and branch targeting (`ALL` branches, single branch, or multiple branches across `CAMPUS_BRANCHES`) for admin-created posts.
-  - Official announcements retain the `Official Announcement` badge, `📣` indicator, and audience/branch summary without altering the shared `.feed-card` layout.
-- **Admin Pinning, Author Preservation, and Visibility Enforcement**:
-  - Admins can pin/unpin and delete Official Announcements, Alumni Posts, and Community Posts directly from the shared feed cards while preserving original authors (`authorId`, `author`, `authorRole`, `authorAvatar`, `communityId`, `communityName`) and original author permissions (`canUserEditPost`, `canUserDeletePost`, `canUserPinPost`).
-  - Added `getVisibleOfficialAnnouncementsForUser` in `src/utils/announcementsFeed.js` and applied it in `src/context/AppDataContext.jsx` so `officialAnnouncements` exposed by `AppDataContext` is filtered at the data-provider level by role (`student`, `alumni`, `community`, `admin`) and branch (including pinned announcements).
-  - Updated `adminCreateOfficialAnnouncement` and `adminUpdateOfficialAnnouncement` in `src/context/AppDataContext.jsx` to persist `schedule`, `linkUrl`, and `videoUrl`.
-  - Updated `addAlumniPostComment`, `deleteAlumniPostComment` (`src/context/AppDataContext.jsx`), and `src/components/AlumniPostInteractions.jsx` to support admin comment attribution (`Official Administration`) and comment moderation.
-- **Verification**:
-  - `node --test tests\*.test.mjs`: 23/23 tests passing (including `tests/announcementsFeed.test.mjs`).
-  - `npm run build`: Production Vite build succeeded (`dist/`).
+### 2. Admin Dashboard – Module 1: User Management
+- Replaced the User Management placeholder with a full interface displaying live statistics across all four roles (`STUDENT`, `ALUMNI`, `COMMUNITY`, `ADMIN`) plus suspended accounts.
+- Implemented search (name/email), role filter, 13-branch filter (`CAMPUS_BRANCHES`), status filter (`ACTIVE`/`SUSPENDED`), sorting, pagination, user creation/editing with duplicate-email prevention, account suspension/reactivation with reason, soft deletion with guards blocking self-deletion and deleting the last active admin, and provisional admin activity logging.
+- **Relevant files:** [userManagement.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/userManagement.js), [UserManagementPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/UserManagementPanel.jsx), [UserManagementPanel.css](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/UserManagementPanel.css), [UserFormModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/UserFormModal.jsx), [UserDetailModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/UserDetailModal.jsx), [UserActionConfirmModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/UserActionConfirmModal.jsx), [AppDataContext.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/context/AppDataContext.jsx), [userManagement.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/userManagement.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence; `tests/userManagement.test.mjs` passing).
 
-### What Remains Incomplete
-- **Backend Server Enforcement & Persistence**: This workspace currently runs as a client-side React/Vite SPA backed by `AppDataContext` + `localStorage`. Real server-side REST API persistence and Spring Boot JWT/role-based authorization checks (referenced in `backend requirements.md` and `plan.md`) are not implemented in this repository yet and must enforce the same audience/branch visibility and admin pinning/moderation rules on the backend once integrated.
-- **Remaining Admin Dashboard Placeholders**: `Direct Messages`, `Notifications`, `Content Reports`, `Analytics`, and `Audit Logs` in `src/pages/AdminDashboardPage.jsx` remain module placeholders (out of scope for this change).
+### 3. Admin Dashboard – Module 2: Student Verification
+- Implemented the Student Verification module sharing the same underlying student dataset as User Management, tracking `VERIFIED` and `UNVERIFIED` states independently from `ACTIVE`/`SUSPENDED` account status.
+- Added live stats invariant (`Total = Verified + Unverified`), search (name/email/USN), branch/graduation-year/verification/status filters, sorting, pagination, single & bulk Verify / Mark Unverified confirmation actions, detail modal without sensitive secrets, and provisional verification logs.
+- Enforced open student registration and login regardless of verification status.
+- **Relevant files:** [studentVerification.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/studentVerification.js), [StudentVerificationPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/StudentVerificationPanel.jsx), [StudentVerificationPanel.css](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/StudentVerificationPanel.css), [StudentVerificationDetailModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/StudentVerificationDetailModal.jsx), [StudentVerificationConfirmModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/StudentVerificationConfirmModal.jsx), [AppDataContext.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/context/AppDataContext.jsx), [studentVerification.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/studentVerification.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence; `tests/studentVerification.test.mjs` passing).
+
+### 4. Admin Dashboard – Module 3: Alumni Verification
+- Implemented frontend alumni verification workflow initializing newly registered alumni as `PENDING`, with admin review (`PENDING` / `APPROVED` / `REJECTED`) persisted in `localStorage`.
+- Created the centralized `AlumniVerificationBadge` component and updated alumni listing and profile views so only `APPROVED` alumni display the verified badge.
+- **Relevant files:** [alumniVerification.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/alumniVerification.js), [AlumniVerificationBadge.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/AlumniVerificationBadge.jsx), [AlumniVerificationPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/AlumniVerificationPanel.jsx), [AlumniVerificationDetailModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/AlumniVerificationDetailModal.jsx), [AlumniVerificationConfirmModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/AlumniVerificationConfirmModal.jsx), [RegisterPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/RegisterPage.jsx), [AlumniPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AlumniPage.jsx), [ProfileDetailPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/ProfileDetailPage.jsx), [MyProfilePage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/MyProfilePage.jsx), [alumniVerification.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/alumniVerification.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence; `tests/alumniVerification.test.mjs` passing).
+
+### 5. Admin Navigation Scope Removal (Communities & Hackathons)
+- Temporarily removed `Communities` and `Hackathons` from Admin Dashboard sidebar navigation, module overview tiles, and active section access, redirecting `/admin/communities/*` and `/admin/hackathons/*` to `/admin`.
+- Preserved all student-facing Communities and Hackathons pages, data, and `Community Requests` access.
+- **Relevant files:** [AdminDashboardPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AdminDashboardPage.jsx), [App.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/App.jsx).
+- **Current status:** Completed.
+
+### 6. Community Requests Workflow & Dedicated Community Access
+- Added student community creation request submission capturing community metadata, dedicated community email/password credentials (hashed via PBKDF2-SHA256 with no plaintext password storage), and auto-attached requester profile reference.
+- Implemented the Admin `Community Requests` panel supporting stats, search/filter/sort/pagination, request inspection without exposing credentials, single-creation approval activating the community (`vistara-communities-v1`) with `managerIds` manager attribution, rejection with required reason, and requester notifications.
+- Connected `/communities/:id/manage` (`CommunityDashboard`) authorization via `canManageCommunity`.
+- **Relevant files:** [communityRequests.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/communityRequests.js), [CommunityRequestModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/community/CommunityRequestModal.jsx), [CommunityRequestsPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/CommunityRequestsPanel.jsx), [CommunityRequestDetailModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/CommunityRequestDetailModal.jsx), [CommunityRequestDecisionModal.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/CommunityRequestDecisionModal.jsx), [CommunitiesPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/CommunitiesPage.jsx), [CommunityDetailPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/CommunityDetailPage.jsx), [CommunityDashboard.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/community/CommunityDashboard.jsx), [communityRequests.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/communityRequests.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence and client-side credential simulation; `tests/communityRequests.test.mjs` passing).
+
+### 7. Announcements & Shared Home Feed
+- Unified Official Announcements (`ADMIN_ANNOUNCEMENT`), Alumni Posts (`ALUMNI_POST`), and Community Posts (`COMMUNITY_POST`) into a reusable [CampusFeed.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/CampusFeed.jsx) component mounted on `/` ([HomePage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/HomePage.jsx)) and inside Admin Dashboard's `Announcements & Home Feed` module ([AnnouncementsFeedPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/AnnouncementsFeedPanel.jsx)).
+- Added admin Official Announcement creation/editing/deletion with role audience (`STUDENTS`, `ALUMNI`, `BOTH`) and 13-branch targeting (`ALL` or selected branches), media/document attachments, targeted `appendNotifications` fan-out, and provider-level visibility filtering (`getVisibleOfficialAnnouncementsForUser`, `canUserViewAnnouncement`) applied equally to pinned and unpinned announcements.
+- Enabled alumni post CRUD/pinning on own posts, approved community post publishing/CRUD/pinning under community identity (blocking students, non-managers, and suspended/unapproved communities), admin pinning/moderation across all post types while preserving original author/community identity, and strict ordering: (1) pinned official announcements, (2) other pinned posts (most recently pinned first), (3) regular posts in reverse chronological order.
+- **Relevant files:** [announcementsFeed.js](file:///d:/Downloads-D/miniproject-phase2/vistara/src/utils/announcementsFeed.js), [CampusFeed.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/CampusFeed.jsx), [AnnouncementsFeedPanel.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/admin/AnnouncementsFeedPanel.jsx), [HomePage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/HomePage.jsx), [HomePage.css](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/HomePage.css), [MyProfilePage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/MyProfilePage.jsx), [CommunityDashboard.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/community/CommunityDashboard.jsx), [AnnouncementsAndDiscussions.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/community/AnnouncementsAndDiscussions.jsx), [AlumniPostInteractions.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/AlumniPostInteractions.jsx), [Navbar.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/components/Navbar.jsx), [App.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/App.jsx), [AppDataContext.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/context/AppDataContext.jsx), [announcementsFeed.test.mjs](file:///d:/Downloads-D/miniproject-phase2/vistara/tests/announcementsFeed.test.mjs).
+- **Current status:** Completed (frontend-only `localStorage` persistence; `tests/announcementsFeed.test.mjs` and all 23 automated Node tests passing).
+
+## Pending Work
+- **Unimplemented Admin Dashboard Modules:** `Direct Messages`, `Notifications`, `Content Reports`, `Analytics`, and `Audit Logs` in [AdminDashboardPage.jsx](file:///d:/Downloads-D/miniproject-phase2/vistara/src/pages/AdminDashboardPage.jsx) remain UI placeholders. `Communities` and `Hackathons` admin tabs remain temporarily removed.
+- **Spring Boot / Backend Integration:** No backend server exists yet in this repository for enforcing these features server-side; persistent database storage, JWT + RBAC authorization checks, audience-filtered feed queries, real community/admin authentication, server-side file/media uploads (currently Base64 Data URLs in `localStorage`), and tamper-proof audit logging remain to be built and connected.
+- **Manual / E2E Browser Verification:** Automated Node unit/source verification (`node --test tests\*.mjs`, 23/23 passing) ran cleanly; full interactive browser E2E testing across all roles against a running backend remains pending.
+
+## Important Notes
+- **Provisional Frontend Storage & Security Boundary:** All accounts, sessions, verifications, community requests, official announcements, notifications, and admin activity logs currently persist in browser `localStorage` via `AppDataContext.jsx`. Frontend route/role checks do not protect against client storage inspection or direct API calls once a backend exists.
+- **Role Constraints Established:** Application roles are strictly `STUDENT`, `ALUMNI`, `COMMUNITY`, and `ADMIN` (never reintroduce `COORDINATOR`). Public admin signup remains disabled (`npm run setup:admin` required for dev admin setup).
+- **Verification & Feed Invariants:** Student verification (`VERIFIED`/`UNVERIFIED`) is administrative-only and never blocks student login or registration; Alumni verification starts `PENDING` and only `APPROVED` alumni display verified badges; Official Announcement visibility rules apply equally to pinned and unpinned announcements; admin pinning updates pin metadata only and never transfers authorship or community identity.
+
+## Date: 2026-12-15
+
+### Phase 12 Direct Messaging
+- Added PostgreSQL-backed one-to-one conversations, participant records, paginated message history, and per-participant read receipts in Spring Boot. The authenticated principal supplies the sender; only active Student/Alumni peers with an accepted connection can start or send.
+- Connection deletion remains independent from conversation data: both participants retain history and private Realtime access, while backend sending stays disabled until reconnection.
+- Replaced the Messages page's localStorage message store with backend conversation APIs. Supabase Realtime uses the signed-in access token, private user inbox and conversation Broadcast topics, and database-published conversation/message/read-receipt updates; authenticated clients cannot publish messages.
+- **Relevant files:** `backend/src/main/resources/db/migration/V12__direct_messaging.sql`, `backend/src/main/java/com/vistara/messaging/`, `src/services/messagingService.js`, `src/services/messagingRealtime.js`, `src/pages/MessagesPage.jsx`, `src/context/AppDataContext.jsx`.
+- **Verification:** Backend Maven suite passed (121 tests, 0 failures, 10 skipped); frontend Node suite passed (77 passed, 1 Supabase integration test skipped); the Vite build passed. The PostgreSQL RLS integration test and Supabase Realtime integration test were not run because no test database or Supabase credentials were configured. No migration was applied to a database. Phase 12 requires dedicated PostgreSQL/Supabase integration and browser verification before being marked complete.
+
+## Future Updates
+
+Whenever making additional changes in future sessions:
+
+- Read this existing `context.md` first.
+- Add a new dated section (`## Date: ...`) for the changes actually made.
+- Preserve all previous entries.
+- Keep descriptions short and clear.
+- Never rewrite the entire application documentation.
+- Never mark requested features as implemented unless you have actually implemented and verified them.

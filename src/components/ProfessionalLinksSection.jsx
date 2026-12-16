@@ -188,12 +188,7 @@ export function ProfessionalLinksSection({
   const isDirty =
     normalizeHttpUrl(draftLinkedin) !== normalizeHttpUrl(savedLinkedin) ||
     normalizeHttpUrl(draftGithub) !== normalizeHttpUrl(savedGithub) ||
-    normalizeHttpUrl(draftPortfolio) !== normalizeHttpUrl(savedPortfolio) ||
-    (showResume &&
-      (effectiveResumeUrl !== savedResumeUrl || effectiveResumeName !== savedResumeName));
-
-  const hasFileUploadBlock =
-    showResume && resumeMode === 'file' && (uploadState.inProgress || Boolean(uploadState.error));
+    normalizeHttpUrl(draftPortfolio) !== normalizeHttpUrl(savedPortfolio);
 
   const canSave =
     isOwner &&
@@ -202,8 +197,6 @@ export function ProfessionalLinksSection({
     !linkedinError &&
     !githubError &&
     !portfolioError &&
-    !resumeUrlError &&
-    !hasFileUploadBlock &&
     !saveState.inProgress;
 
   const hasSavedAny = Boolean(
@@ -245,92 +238,17 @@ export function ProfessionalLinksSection({
     setIsEditing(false);
   };
 
-  const runResumeUpload = async (file) => {
-    if (!isOwner || !profile?.id) return;
-
-    const validationError = validateResumeFile(file);
-    if (validationError) {
-      setUploadState({
-        inProgress: false,
-        progress: 0,
-        fileName: file?.name || '',
-        fileSize: file?.size || 0,
-        error: validationError,
-        lastFile: file || null,
-      });
-      return;
-    }
-
-    setUploadState({
-      inProgress: true,
-      progress: 5,
-      fileName: file.name,
-      fileSize: file.size,
-      error: '',
-      lastFile: file,
-    });
-
-    try {
-      const uploaded = await uploadStudentResume(profile.id, file, (pct) => {
-        setUploadState((prev) => ({ ...prev, progress: pct }));
-      });
-      setDraftResume({
-        url: uploaded.resumeUrl,
-        name: uploaded.resumeName,
-        size: uploaded.resumeSize,
-      });
-      setUploadState({
-        inProgress: false,
-        progress: 100,
-        fileName: uploaded.resumeName,
-        fileSize: uploaded.resumeSize,
-        error: '',
-        lastFile: null,
-      });
-    } catch (err) {
-      setUploadState((prev) => ({
-        ...prev,
-        inProgress: false,
-        progress: 0,
-        error: err?.message || 'Resume upload failed. Please try again.',
-      }));
-    }
-  };
-
-  const handleFileChange = (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    runResumeUpload(file);
-  };
-
-  const handleRemoveResume = () => {
-    setDraftResume({ url: '', name: '', size: 0 });
-    setUploadState({
-      inProgress: false,
-      progress: 0,
-      fileName: '',
-      fileSize: 0,
-      error: '',
-      lastFile: null,
-    });
-  };
-
   const handleSave = async (event) => {
     event.preventDefault();
     if (!isOwner || !profile?.id) return;
 
-    setTouched({ linkedin: true, github: true, portfolio: true, resumeUrl: true });
+    setTouched({ linkedin: true, github: true, portfolio: true, resumeUrl: false });
     if (linkedinError) {
       linkedinInputRef.current?.focus();
       return;
     }
     if (githubError) {
       githubInputRef.current?.focus();
-      return;
-    }
-    if (resumeUrlError) {
-      resumeUrlInputRef.current?.focus();
       return;
     }
     if (portfolioError) {
@@ -345,9 +263,6 @@ export function ProfessionalLinksSection({
         linkedinUrl: normalizeHttpUrl(draftLinkedin),
         githubUrl: normalizeHttpUrl(draftGithub),
         portfolioUrl: normalizeHttpUrl(draftPortfolio),
-        resumeUrl: effectiveResumeUrl,
-        resumeName: effectiveResumeName,
-        resumeSize: effectiveResumeSize,
       });
       setSaveState({ inProgress: false, error: '' });
       setIsEditing(false);
@@ -355,9 +270,7 @@ export function ProfessionalLinksSection({
       showToast({
         type: 'success',
         title: 'Professional Links saved',
-        message: showResume
-          ? 'Your LinkedIn, GitHub, resume, and portfolio links are now up to date.'
-          : 'Your LinkedIn, GitHub, and portfolio links are now up to date.',
+        message: 'Your LinkedIn, GitHub, and portfolio links are now up to date.',
       });
     } catch (err) {
       const message = err?.message || 'Unable to save Professional Links. Please try again.';
@@ -469,198 +382,22 @@ export function ProfessionalLinksSection({
           {showResume && (
           <div className="form-field">
             <span className="form-label" id="pro-resume-label">
-              Resume (File Upload or URL)
+              Resume (PDF Upload)
             </span>
             <div className="pro-resume-box" aria-labelledby="pro-resume-label">
-              <div className="pro-resume-mode-tabs" role="group" aria-label="Resume input method">
+              <div className="pro-resume-btn-row">
                 <button
                   type="button"
-                  className={`btn btn-sm ${resumeMode === 'file' ? 'btn-primary' : 'btn-outline'}`}
-                  aria-pressed={resumeMode === 'file'}
-                  onClick={() => setResumeMode('file')}
+                  className="btn btn-outline btn-sm"
+                  disabled
+                  aria-disabled="true"
                 >
-                  Upload File
+                  Upload Resume (Coming Soon)
                 </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${resumeMode === 'url' ? 'btn-primary' : 'btn-outline'}`}
-                  aria-pressed={resumeMode === 'url'}
-                  onClick={() => setResumeMode('url')}
-                >
-                  Resume URL
-                </button>
+                <span className="pro-links-helper">
+                  Resume file storage is deferred and will be enabled in a future phase. You can still share a link in your Portfolio URL below.
+                </span>
               </div>
-
-              {resumeMode === 'url' ? (
-                <div className="form-field">
-                  <label htmlFor="pro-resume-url" className="sr-only">
-                    Resume URL
-                  </label>
-                  <div className="pro-resume-url-row">
-                    <input
-                      ref={resumeUrlInputRef}
-                      id="pro-resume-url"
-                      type="text"
-                      inputMode="url"
-                      className={`form-input ${showResumeUrlError ? 'input-invalid' : ''}`}
-                      placeholder="https://drive.google.com/file/d/... or https://.../resume.pdf"
-                      value={draftResumeExternalUrl}
-                      onChange={(e) => setDraftResumeExternalUrl(e.target.value)}
-                      onBlur={() => setTouched((prev) => ({ ...prev, resumeUrl: true }))}
-                      aria-invalid={showResumeUrlError}
-                      aria-describedby={showResumeUrlError ? 'pro-resume-url-err' : 'pro-resume-url-hint'}
-                    />
-                    {draftResumeExternalUrl.trim() && !resumeUrlError && (
-                      <a
-                        href={draftResumeExternalUrl.trim()}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-outline btn-sm"
-                      >
-                        View Link
-                      </a>
-                    )}
-                    {draftResumeExternalUrl && (
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => setDraftResumeExternalUrl('')}
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                  <p id="pro-resume-url-hint" className="pro-links-helper">
-                    Link to a hosted PDF, Google Drive, or Dropbox resume starting with{' '}
-                    <code>https://</code> or <code>http://</code>.
-                  </p>
-                  {showResumeUrlError && (
-                    <span id="pro-resume-url-err" className="field-error" role="alert">
-                      {resumeUrlError}
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    className="sr-only"
-                    aria-label="Upload resume file"
-                    onChange={handleFileChange}
-                  />
-
-                  {uploadState.inProgress && (
-                    <div className="pro-upload-progress-wrap" aria-live="polite">
-                      <div className="pro-upload-progress-head">
-                        <span>
-                          Uploading {uploadState.fileName}
-                          {uploadState.fileSize ? ` (${formatFileSize(uploadState.fileSize)})` : ''}
-                        </span>
-                        <span>{uploadState.progress}%</span>
-                      </div>
-                      <div
-                        className="pro-upload-progress-track"
-                        role="progressbar"
-                        aria-label="Resume upload progress"
-                        aria-valuenow={uploadState.progress}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                      >
-                        <div
-                          className="pro-upload-progress-fill"
-                          style={{ width: `${uploadState.progress}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {!uploadState.inProgress && uploadState.error && (
-                    <div className="error-summary" role="alert">
-                      <p style={{ margin: '0 0 0.5rem', fontWeight: 600 }}>{uploadState.error}</p>
-                      <div className="pro-resume-btn-row">
-                        {uploadState.lastFile && !validateResumeFile(uploadState.lastFile) && (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => runResumeUpload(uploadState.lastFile)}
-                          >
-                            Retry Upload
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => fileInputRef.current?.click()}
-                        >
-                          Choose Another File
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {!uploadState.inProgress && draftResume.url ? (
-                    <div className="pro-resume-file-row">
-                      <div className="pro-resume-file-info">
-                        <ResumeIcon />
-                        <div>
-                          <div className="pro-resume-file-name">
-                            {draftResume.name || 'Uploaded Resume'}
-                          </div>
-                          {draftResume.size > 0 && (
-                            <div className="pro-resume-file-size">
-                              {formatFileSize(draftResume.size)}
-                              {uploadState.progress === 100 ? ' · Uploaded (100%)' : ''}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="pro-resume-btn-row">
-                        <a
-                          href={fileResumeHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          download={isPdfResume ? undefined : (draftResume.name || 'resume')}
-                          className="btn btn-outline btn-sm"
-                        >
-                          View / Download
-                        </a>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => fileInputRef.current?.click()}
-                        >
-                          Replace
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={handleRemoveResume}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    !uploadState.inProgress &&
-                    !uploadState.error && (
-                      <div className="pro-resume-btn-row">
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => fileInputRef.current?.click()}
-                        >
-                          Upload Resume
-                        </button>
-                        <span className="pro-links-helper">
-                          Accepted formats: PDF, DOC, DOCX up to 5 MB.
-                        </span>
-                      </div>
-                    )
-                  )}
-                </>
-              )}
             </div>
           </div>
           )}

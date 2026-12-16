@@ -90,8 +90,11 @@ export function Navbar() {
       ];
     }
     let items = [...PUBLIC_NAV_ITEMS];
+    if (currentUser?.role !== 'student') {
+      items = items.filter((item) => item.to !== '/hackathons');
+    }
     if (currentUser?.role === 'alumni') {
-      items = items.filter((item) => item.to !== '/communities' && item.to !== '/hackathons');
+      items = items.filter((item) => item.to !== '/communities');
     }
     return items;
   }, [currentUser, isAdmin, isCommunity]);
@@ -123,9 +126,9 @@ export function Navbar() {
     .map((p) => p[0].toUpperCase())
     .join('');
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const wasAdmin = currentUser?.role === 'admin';
-    logout();
+    await logout();
     setUserMenuOpen(false);
     closeMobileMenu();
     showToast({

@@ -143,8 +143,8 @@ export function AdminDashboardPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     showToast({
       type: 'info',
       title: 'Administrator logged out',

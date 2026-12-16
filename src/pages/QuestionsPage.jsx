@@ -1,44 +1,88 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { PageMeta } from '../components/PageMeta';
 import { SkeletonList } from '../components/Skeleton';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
+import { canEditQuestion } from '../services/questionService';
 import './QuestionsPage.css';
 
 export function QuestionsPage() {
-  const { currentUser, questions, addQuestion, upvoteQuestion, addAnswer } = useAppData();
+  const {
+    currentUser,
+    questions,
+    questionLoading,
+    questionError,
+    questionPage,
+    refreshQuestions,
+    addQuestion,
+    updateQuestion,
+    deleteQuestion,
+    upvoteQuestion,
+    addAnswer,
+    deleteQuestionAnswer,
+  } = useAppData();
   const { showToast } = useToast();
-  const isAlumni = currentUser?.role === 'alumni';
+  const canAskQuestion = currentUser?.role === 'student';
 
-  const [isLoading, setIsLoading] = useState(true);
   const [selectedTag, setSelectedTag] = useState('All');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [currentPage, setCurrentPage] = useState(0);
   const [formData, setFormData] = useState({ title: '', tag: 'Internships', body: '' });
   const [formErrors, setFormErrors] = useState({});
   const [questionPosted, setQuestionPosted] = useState(null);
+  const [editingQuestionId, setEditingQuestionId] = useState(null);
+  const [editDraft, setEditDraft] = useState({ title: '', tag: '', body: '' });
+  const [clockNow, setClockNow] = useState(Date.now());
   const [answerDrafts, setAnswerDrafts] = useState({});
   const [answerErrors, setAnswerErrors] = useState({});
 
   const titleRef = useRef(null);
   const bodyRef = useRef(null);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setIsLoading(false), 360);
-    return () => window.clearTimeout(timer);
-  }, []);
-
   const tags = useMemo(
-    () => ['All', ...Array.from(new Set(questions.map((q) => q.tag)))],
-    [questions]
+    () => ['All', 'Internships', 'Accessibility', 'Research', 'Campus Life'],
+    []
   );
 
-  const visibleQuestions = useMemo(() => {
-    if (selectedTag === 'All') return questions;
-    return questions.filter((q) => q.tag === selectedTag);
-  }, [questions, selectedTag]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchTerm(searchInput.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
-  const handleQuestionSubmit = (event) => {
+  useEffect(() => {
+    refreshQuestions({
+      search: searchTerm,
+      tag: selectedTag === 'All' ? '' : selectedTag,
+      page: currentPage,
+      size: 10,
+    });
+  }, [currentPage, refreshQuestions, searchTerm, selectedTag]);
+
+  useEffect(() => {
+    if (currentUser?.role === 'admin') return undefined;
+    const nextDeadline = questions
+      .filter((question) => canEditQuestion(question, currentUser, clockNow))
+      .map((question) => Date.parse(question.createdAt) + 5 * 60 * 1000)
+      .sort((a, b) => a - b)[0];
+    if (!nextDeadline) return undefined;
+    const timeout = window.setTimeout(
+      () => setClockNow(Date.now()),
+      Math.max(0, nextDeadline - Date.now())
+    );
+    return () => window.clearTimeout(timeout);
+  }, [clockNow, currentUser, questions]);
+
+  const loadCurrentPage = () => refreshQuestions({
+    search: searchTerm,
+    tag: selectedTag === 'All' ? '' : selectedTag,
+    page: currentPage,
+    size: 10,
+  });
+
+  const handleQuestionSubmit = async (event) => {
     event.preventDefault();
-    if (isAlumni) return;
+    if (!canAskQuestion) return;
     const nextErrors = {};
     if (formData.title.trim().length < 10) {
       nextErrors.title = 'Question title must be at least 10 characters.';
@@ -62,18 +106,28 @@ export function QuestionsPage() {
       return;
     }
 
-    const created = addQuestion(formData);
-    setQuestionPosted(created);
-    setFormData({ title: '', tag: 'Internships', body: '' });
-    setFormErrors({});
-    showToast({
-      type: 'success',
-      title: 'Question posted',
-      message: 'Your question is now visible to campus peers and alumni mentors.',
-    });
+    try {
+      const created = await addQuestion(formData);
+      if (!created) return;
+      await loadCurrentPage();
+      setQuestionPosted(created);
+      setFormData({ title: '', tag: 'Internships', body: '' });
+      setFormErrors({});
+      showToast({
+        type: 'success',
+        title: 'Question posted',
+        message: 'Your question is now visible to campus peers and alumni mentors.',
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to post question',
+        message: error?.message || 'The question could not be published.',
+      });
+    }
   };
 
-  const handleAnswerSubmit = (event, questionId) => {
+  const handleAnswerSubmit = async (event, questionId) => {
     event.preventDefault();
     const draft = (answerDrafts[questionId] || '').trim();
     if (draft.length < 10) {
@@ -89,14 +143,79 @@ export function QuestionsPage() {
       return;
     }
 
-    addAnswer(questionId, draft);
-    setAnswerDrafts((prev) => ({ ...prev, [questionId]: '' }));
-    setAnswerErrors((prev) => ({ ...prev, [questionId]: '' }));
-    showToast({
-      type: 'success',
-      title: 'Answer posted',
-      message: 'Your response has been added to the thread.',
-    });
+    try {
+      await addAnswer(questionId, draft);
+      setAnswerDrafts((prev) => ({ ...prev, [questionId]: '' }));
+      setAnswerErrors((prev) => ({ ...prev, [questionId]: '' }));
+      showToast({
+        type: 'success',
+        title: 'Answer posted',
+        message: 'Your response has been added to the thread.',
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to post answer',
+        message: error?.message || 'The answer could not be published.',
+      });
+    }
+  };
+
+  const handleQuestionUpdate = async (event, questionId) => {
+    event.preventDefault();
+    if (editDraft.title.trim().length < 10 || editDraft.body.trim().length < 20) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save question',
+        message: 'Enter a title of at least 10 characters and details of at least 20 characters.',
+      });
+      return;
+    }
+    try {
+      await updateQuestion(questionId, editDraft);
+      setEditingQuestionId(null);
+      await loadCurrentPage();
+      showToast({ type: 'success', title: 'Question updated', message: 'Your changes were saved.' });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to update question',
+        message: error?.message || 'The question could not be updated.',
+      });
+    }
+  };
+
+  const handleQuestionDelete = async (question) => {
+    if (!window.confirm('Delete this question? This will remove it from the Questions page.')) return;
+    try {
+      await deleteQuestion(question.id);
+      if (questions.length === 1 && currentPage > 0) {
+        setCurrentPage((page) => page - 1);
+      } else {
+        await loadCurrentPage();
+      }
+      showToast({ type: 'success', title: 'Question deleted', message: 'The question was removed.' });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to delete question',
+        message: error?.message || 'The question could not be deleted.',
+      });
+    }
+  };
+
+  const handleAnswerDelete = async (questionId, answerId) => {
+    if (!window.confirm('Delete this answer?')) return;
+    try {
+      await deleteQuestionAnswer(questionId, answerId);
+      showToast({ type: 'success', title: 'Answer deleted', message: 'The answer was removed.' });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to delete answer',
+        message: error?.message || 'The answer could not be deleted.',
+      });
+    }
   };
 
   const errorEntries = Object.entries(formErrors);
@@ -110,7 +229,7 @@ export function QuestionsPage() {
       <div className="container questions-layout">
         <h1 className="sr-only">Campus Q&amp;A Forum</h1>
 
-        {!isAlumni && (
+        {canAskQuestion && (
           <section className="card ask-question-card" aria-labelledby="ask-question-heading">
             <h2 id="ask-question-heading">Ask the Community</h2>
             {questionPosted ? (
@@ -212,13 +331,31 @@ export function QuestionsPage() {
           </section>
         )}
 
+        <div className="form-field">
+          <label htmlFor="question-search" className="form-label">Search questions</label>
+          <input
+            id="question-search"
+            className="form-input"
+            type="search"
+            value={searchInput}
+            onChange={(event) => {
+              setSearchInput(event.target.value);
+              setCurrentPage(0);
+            }}
+            placeholder="Search titles and details..."
+          />
+        </div>
+
         <div className="filter-bar" role="group" aria-label="Filter questions by topic">
           {tags.map((tag) => (
             <button
               key={tag}
               type="button"
               className={`btn btn-sm ${selectedTag === tag ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => setSelectedTag(tag)}
+              onClick={() => {
+                setSelectedTag(tag);
+                setCurrentPage(0);
+              }}
               aria-pressed={selectedTag === tag}
             >
               {tag}
@@ -226,37 +363,126 @@ export function QuestionsPage() {
           ))}
         </div>
 
-        {isLoading ? (
+        {questionLoading ? (
           <SkeletonList count={3} />
+        ) : questionError ? (
+          <div className="card" role="alert">
+            <h2>Unable to load questions</h2>
+            <p className="card-muted">{questionError}</p>
+            <button type="button" className="btn btn-primary" onClick={loadCurrentPage}>
+              Try Again
+            </button>
+          </div>
         ) : (
           <div className="questions-stack">
-            {visibleQuestions.map((question) => {
+            {questions.length === 0 ? (
+              <div className="card">
+                <h2>No questions found</h2>
+                <p className="card-muted">Try another search or topic, or check back later.</p>
+              </div>
+            ) : questions.map((question) => {
               const draftErr = answerErrors[question.id];
+              const isEditing = editingQuestionId === question.id;
               return (
                 <article key={question.id} className="card question-card">
                   <div className="question-header">
                     <span className="tag">{question.tag}</span>
                     <button
                       type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={() => {
-                        upvoteQuestion(question.id);
-                        showToast({
-                          type: 'success',
-                          title: 'Upvoted question',
-                          message: `Added your vote to "${question.title}".`,
-                          duration: 2400,
-                        });
+                      className={`btn btn-outline btn-sm ${question.upvotedByViewer ? 'btn-primary' : ''}`}
+                      onClick={async () => {
+                        try {
+                          const response = await upvoteQuestion(question.id);
+                          showToast({
+                            type: 'success',
+                            title: response?.upvoted ? 'Upvoted question' : 'Upvote removed',
+                            message: response?.upvoted
+                              ? `Added your vote to "${question.title}".`
+                              : `Removed your vote from "${question.title}".`,
+                            duration: 2400,
+                          });
+                        } catch (error) {
+                          showToast({
+                            type: 'error',
+                            title: 'Unable to update upvote',
+                            message: error?.message || 'The upvote could not be updated.',
+                          });
+                        }
                       }}
                     >
                       Upvote ({question.upvotes})
                     </button>
                   </div>
-                  <h2 className="card-heading">{question.title}</h2>
-                  <p className="card-muted">{question.body}</p>
+                  {isEditing ? (
+                    <form
+                      className="form-stack"
+                      onSubmit={(event) => handleQuestionUpdate(event, question.id)}
+                    >
+                      <label className="form-label" htmlFor={`edit-title-${question.id}`}>Question title</label>
+                      <input
+                        id={`edit-title-${question.id}`}
+                        className="form-input"
+                        value={editDraft.title}
+                        onChange={(event) => setEditDraft((draft) => ({ ...draft, title: event.target.value }))}
+                      />
+                      <label className="form-label" htmlFor={`edit-tag-${question.id}`}>Topic tag</label>
+                      <select
+                        id={`edit-tag-${question.id}`}
+                        className="form-select"
+                        value={editDraft.tag}
+                        onChange={(event) => setEditDraft((draft) => ({ ...draft, tag: event.target.value }))}
+                      >
+                        {tags.filter((tag) => tag !== 'All').map((tag) => <option key={tag}>{tag}</option>)}
+                      </select>
+                      <label className="form-label" htmlFor={`edit-body-${question.id}`}>Details</label>
+                      <textarea
+                        id={`edit-body-${question.id}`}
+                        className="form-textarea"
+                        value={editDraft.body}
+                        onChange={(event) => setEditDraft((draft) => ({ ...draft, body: event.target.value }))}
+                      />
+                      <div className="question-actions">
+                        <button type="submit" className="btn btn-primary btn-sm">Save changes</button>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingQuestionId(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <h2 className="card-heading">
+                        {question.title}
+                        {question.edited && <span className="tag question-edited">Edited</span>}
+                      </h2>
+                      <p className="card-muted">{question.body}</p>
+                    </>
+                  )}
                   <p className="question-meta">
                     Asked by {question.author} ({question.authorRole}) · {question.createdAt}
                   </p>
+                  {(question.canEdit || question.canDelete) && (
+                    <div className="question-actions">
+                      {canEditQuestion(question, currentUser, clockNow) && !isEditing && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => {
+                            setEditingQuestionId(question.id);
+                            setEditDraft({ title: question.title, tag: question.tag, body: question.body });
+                          }}
+                        >
+                          Edit
+                        </button>
+                      )}
+                      {question.canDelete && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => handleQuestionDelete(question)}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="answers-box">
                     <h3>Answers ({question.answers.length})</h3>
@@ -270,6 +496,15 @@ export function QuestionsPage() {
                             <span className="answer-author">
                               {ans.author} · {ans.authorRole} · {ans.createdAt}
                             </span>
+                            {ans.canDelete && (
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => handleAnswerDelete(question.id, ans.id)}
+                              >
+                                Delete Answer
+                              </button>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -310,6 +545,27 @@ export function QuestionsPage() {
               );
             })}
           </div>
+        )}
+        {!questionLoading && !questionError && questionPage.totalPages > 1 && (
+          <nav className="question-pagination" aria-label="Question pages">
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={currentPage === 0}
+              onClick={() => setCurrentPage((page) => Math.max(0, page - 1))}
+            >
+              Previous
+            </button>
+            <span>Page {currentPage + 1} of {questionPage.totalPages}</span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={currentPage + 1 >= questionPage.totalPages}
+              onClick={() => setCurrentPage((page) => page + 1)}
+            >
+              Next
+            </button>
+          </nav>
         )}
       </div>
     </section>

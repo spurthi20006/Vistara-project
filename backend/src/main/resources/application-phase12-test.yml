@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+
+vistara:
+  phase12-test:
+    confirmation: ${VISTARA_TEST_ENVIRONMENT_CONFIRMED:false}
+    project-ref: ${VISTARA_TEST_SUPABASE_PROJECT_REF:}
+    production-project-ref: ${VISTARA_PRODUCTION_SUPABASE_PROJECT_REF:}
+  supabase:
+    url: ${SUPABASE_URL}
+    service-role-key: ${SUPABASE_SERVICE_ROLE_KEY}
+  security:
+    jwt:
+      issuer-uri: ${SUPABASE_JWT_ISSUER_URI}
+      jwks-uri: ${SUPABASE_JWKS_URI}
+      audience: ${SUPABASE_JWT_AUDIENCE}
+  admin:
+    bootstrap:
+      enabled: false

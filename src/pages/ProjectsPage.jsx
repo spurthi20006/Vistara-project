@@ -29,12 +29,21 @@ const EMPTY_PROJECT_FORM = {
 };
 
 export function ProjectsPage() {
-  const { currentUser, alumni, projects, addProject, updateProject, deleteProject } = useAppData();
+  const {
+    currentUser,
+    alumni,
+    projects,
+    projectLoading,
+    projectError,
+    refreshProjects,
+    addProject,
+    updateProject,
+    deleteProject,
+  } = useAppData();
   const isAlumni = currentUser?.role === 'alumni';
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [domainFilter, setDomainFilter] = useState('All');
-  const [isLoading, setIsLoading] = useState(true);
   const [showPublishForm, setShowPublishForm] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState(null);
   const [submitMode, setSubmitMode] = useState('create');
@@ -58,11 +67,6 @@ export function ProjectsPage() {
     deploymentUrl: useRef(null),
     videoUrl: useRef(null),
   };
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setIsLoading(false), 380);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const populateFormForEdit = (project) => {
     setFormData({
@@ -192,7 +196,7 @@ export function ProjectsPage() {
     }));
   };
 
-  const handlePublishSubmit = (event) => {
+  const handlePublishSubmit = async (event) => {
     event.preventDefault();
     const validationErrors = validateForm();
     setErrors(validationErrors);
@@ -237,48 +241,58 @@ export function ProjectsPage() {
       : '';
 
     if (editingProjectId) {
-      const updated = updateProject(editingProjectId, {
+      try {
+        const updated = await updateProject(editingProjectId, {
+          ...formData,
+          videoUrl: normalizedVideoUrl,
+          alumniSupport: finalSupportList,
+        });
+        setSubmitMode('edit');
+        setSubmitSuccess(updated);
+        setEditingProjectId(null);
+        setFormData(EMPTY_PROJECT_FORM);
+        setDraftAlumniName('');
+        setDraftSupportRole('Mentored by');
+        setErrors({});
+        showToast({
+          type: 'success',
+          title: 'Project updated',
+          message: `"${formData.title.trim()}" has been updated.`,
+        });
+      } catch (error) {
+        showToast({
+          type: 'error',
+          title: 'Unable to update project',
+          message: error?.message || 'The project could not be updated.',
+        });
+      }
+      return;
+    }
+
+    try {
+      const created = await addProject({
         ...formData,
         videoUrl: normalizedVideoUrl,
         alumniSupport: finalSupportList,
       });
-      setSubmitMode('edit');
-      setSubmitSuccess(
-        updated || {
-          id: editingProjectId,
-          title: formData.title.trim(),
-          domain: formData.domain.trim(),
-        }
-      );
-      setEditingProjectId(null);
+      setSubmitMode('create');
+      setSubmitSuccess(created);
       setFormData(EMPTY_PROJECT_FORM);
       setDraftAlumniName('');
       setDraftSupportRole('Mentored by');
       setErrors({});
       showToast({
         type: 'success',
-        title: 'Project updated',
-        message: `"${formData.title.trim()}" has been updated.`,
+        title: 'Project published',
+        message: `"${created.title}" is now live in the campus showcase.`,
       });
-      return;
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to publish project',
+        message: error?.message || 'The project could not be published.',
+      });
     }
-
-    const created = addProject({
-      ...formData,
-      videoUrl: normalizedVideoUrl,
-      alumniSupport: finalSupportList,
-    });
-    setSubmitMode('create');
-    setSubmitSuccess(created);
-    setFormData(EMPTY_PROJECT_FORM);
-    setDraftAlumniName('');
-    setDraftSupportRole('Mentored by');
-    setErrors({});
-    showToast({
-      type: 'success',
-      title: 'Project published',
-      message: `"${created.title}" is now live in the campus showcase.`,
-    });
   };
 
   const handleScreenshotUpload = (e) => {
@@ -321,7 +335,7 @@ export function ProjectsPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
     if (!currentUser || currentUser.id !== pendingDelete.ownerId) {
       showToast({
@@ -332,13 +346,22 @@ export function ProjectsPage() {
       setPendingDelete(null);
       return;
     }
-    deleteProject(pendingDelete.id);
-    showToast({
-      type: 'info',
-      title: 'Project deleted',
-      message: `"${pendingDelete.title}" was removed from the showcase.`,
-    });
-    setPendingDelete(null);
+    try {
+      await deleteProject(pendingDelete.id);
+      showToast({
+        type: 'info',
+        title: 'Project deleted',
+        message: `"${pendingDelete.title}" was removed from the showcase.`,
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to delete project',
+        message: error?.message || 'The project could not be deleted.',
+      });
+    } finally {
+      setPendingDelete(null);
+    }
   };
 
   const errorEntries = Object.entries(errors);
@@ -826,11 +849,19 @@ export function ProjectsPage() {
           </section>
         )}
 
-        {isLoading ? (
+        {projectLoading ? (
           <div className="card-grid" role="status" aria-label="Loading projects">
             <SkeletonCard hasImage />
             <SkeletonCard hasImage />
             <SkeletonCard hasImage />
+          </div>
+        ) : projectError ? (
+          <div className="card" role="alert">
+            <h2>Unable to load projects</h2>
+            <p className="card-muted">{projectError}</p>
+            <button type="button" className="btn btn-primary" onClick={refreshProjects}>
+              Try Again
+            </button>
           </div>
         ) : visibleProjects.length === 0 ? (
           <div className="card">

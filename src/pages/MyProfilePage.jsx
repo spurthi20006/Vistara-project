@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { CopyButton } from '../components/CopyButton';
@@ -12,9 +12,9 @@ import {
   ALUMNI_VERIFICATION_STATUS,
   normalizeAlumniVerificationStatus,
 } from '../utils/alumniVerification';
-import { FEED_POST_TYPES } from '../utils/announcementsFeed';
 import { useAppData, getVisibilityBadgeLabel } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
+import * as feedService from '../services/feedService';
 import {
   formatLastUpdated,
   getLocalTodayIso,
@@ -26,11 +26,14 @@ import {
   validateLinkedInUrl,
   validateGitHubUrl,
   validatePortfolioUrl,
-  validateResumeUrl,
-  validateResumeFile,
-  formatFileSize,
 } from '../utils/professionalLinks';
-import { CAMPUS_BRANCHES, TOTAL_CAMPUS_BRANCHES } from '../data/mockData';
+import {
+  getBranches,
+  resolveBranchCode,
+  resolveTeammateBranchCodes,
+  sanitizeAvatarUrl,
+} from '../services/profileService';
+import { CAMPUS_BRANCHES } from '../data/mockData';
 import './ProfileDetailPage.css';
 
 const AVATAR_PRESETS = [
@@ -51,16 +54,17 @@ const STUDENT_YEAR_OPTIONS = [
   'Ph.D.',
 ];
 
-function buildFormFromUser(user) {
+function buildFormFromUser(user, branches = []) {
   const alumniRole = user?.role === 'alumni';
+  const branchCode = resolveBranchCode(user?.branchCode || user?.department || '', branches);
   return {
     name: user?.name || '',
     email: user?.email || '',
     avatar:
       user?.avatar ||
       (alumniRole ? '/images/avatar-1.webp' : '/images/avatar-5.webp'),
-    jobRole: user?.jobRole || (alumniRole ? 'Senior Backend Engineer' : ''),
-    company: user?.company || (alumniRole ? 'Razorpay' : ''),
+    jobRole: user?.jobRole || '',
+    company: user?.company || '',
     location: user?.location || '',
     graduationYear:
       user?.graduationYear !== undefined && user?.graduationYear !== null
@@ -70,13 +74,8 @@ function buildFormFromUser(user) {
       user?.yearOrBatch ||
       user?.year ||
       (user?.graduationYear ? `Class of ${user.graduationYear}` : ''),
-    usn:
-      user?.usn ||
-      (user?.id === 'stu-kabir-sharma'
-        ? '1IP22CS042'
-        : user?.id === 'alm-aarav-mehta'
-        ? '1IP16CS014'
-        : ''),
+    usn: user?.usn || '',
+    branchCode,
     department: user?.department || '',
     githubUrl: user?.githubUrl || '',
     linkedinUrl: user?.linkedinUrl || '',
@@ -89,13 +88,14 @@ function buildFormFromUser(user) {
       ? user.mentorshipTopics.join(', ')
       : '',
     lookingForTeam: Boolean(user?.lookingForTeam),
-    preferredTrack: user?.preferredTrack || 'Campus Sustainability',
+    preferredTrack: user?.preferredTrack || '',
     teammateDeadline: user?.teammateDeadline || '',
     teammateNote: user?.teammateNote || '',
     teammateVisibility: user?.teammateVisibility || 'public',
-    teammateDepartments: Array.isArray(user?.teammateDepartments)
-      ? user.teammateDepartments
-      : [],
+    teammateDepartments: resolveTeammateBranchCodes(
+      Array.isArray(user?.teammateDepartments) ? user.teammateDepartments : [],
+      branches
+    ),
     bio: user?.bio || '',
   };
 }
@@ -111,34 +111,32 @@ export function MyProfilePage() {
 function MemberProfilePage() {
   const {
     currentUser,
-    alumni,
+    refreshCurrentUser,
     updateCurrentUserProfile,
-    uploadStudentResume,
-    alumniPosts,
-    addAlumniPost,
-    updateAlumniPost,
-    deleteAlumniPost,
-    togglePinFeedPost,
+    addProfileCertificate,
+    deleteProfileCertificate,
+    addProfileExperience,
+    deleteProfileExperience,
   } = useAppData();
   const { showToast } = useToast();
 
   const isAlumni = currentUser?.role === 'alumni';
   const isStudent = currentUser?.role === 'student';
-  const liveAlumniRecord = isAlumni
-    ? (alumni || []).find((a) => a.id === currentUser?.id) || currentUser
-    : null;
+  const [myAlumniPosts, setMyAlumniPosts] = useState([]);
+  const [alumniPostsError, setAlumniPostsError] = useState('');
   const alumniVerificationStatus = isAlumni
-    ? normalizeAlumniVerificationStatus(liveAlumniRecord)
+    ? normalizeAlumniVerificationStatus(currentUser)
     : null;
 
+  const [branches, setBranches] = useState([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [branchesError, setBranchesError] = useState('');
+  const branchesList = branches.length > 0 ? branches : CAMPUS_BRANCHES;
+
   const [isEditing, setIsEditing] = useState(false);
-  const [formState, setFormState] = useState(() => buildFormFromUser(currentUser));
-  const [resumeInputMode, setResumeInputMode] = useState(() =>
-    /^https?:\/\//i.test(currentUser?.resumeUrl || '') ? 'url' : 'file'
-  );
-  const [resumeUploadError, setResumeUploadError] = useState('');
-  const [resumeUploading, setResumeUploading] = useState(false);
-  const resumeFileInputRef = useRef(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [formState, setFormState] = useState(() => buildFormFromUser(currentUser, []));
   const [errors, setErrors] = useState({});
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
   const [isLoadingLinks, setIsLoadingLinks] = useState(true);
@@ -148,10 +146,11 @@ function MemberProfilePage() {
   );
   const [skillInput, setSkillInput] = useState('');
 
-  // Student: Certificates & Experience draft state
+  // Student: Certificates & Experience staged draft state
   const [certificates, setCertificates] = useState(() =>
     Array.isArray(currentUser?.certificates) ? currentUser.certificates : []
   );
+  const [removedCertIds, setRemovedCertIds] = useState([]);
   const [showAddCert, setShowAddCert] = useState(false);
   const [newCert, setNewCert] = useState({
     title: '',
@@ -163,6 +162,7 @@ function MemberProfilePage() {
   const [experiences, setExperiences] = useState(() =>
     Array.isArray(currentUser?.experiences) ? currentUser.experiences : []
   );
+  const [removedExpIds, setRemovedExpIds] = useState([]);
   const [showAddExp, setShowAddExp] = useState(false);
   const [newExp, setNewExp] = useState({
     role: '',
@@ -173,8 +173,9 @@ function MemberProfilePage() {
 
   // Student: Ask / Search for Teammates modal with mandatory deadline
   const [isTeammateModalOpen, setIsTeammateModalOpen] = useState(false);
+  const [isTeammateSaving, setIsTeammateSaving] = useState(false);
   const [teammateForm, setTeammateForm] = useState({
-    domain: currentUser?.preferredTrack || 'Campus Sustainability',
+    domain: currentUser?.preferredTrack || '',
     note: currentUser?.teammateNote || '',
     deadline: currentUser?.teammateDeadline || '',
     visibility: currentUser?.teammateVisibility || 'public',
@@ -207,10 +208,11 @@ function MemberProfilePage() {
     jobRole: useRef(null),
     company: useRef(null),
     usn: useRef(null),
+    branchCode: useRef(null),
+    graduationYear: useRef(null),
     linkedinUrl: useRef(null),
     githubUrl: useRef(null),
     portfolioUrl: useRef(null),
-    resumeUrl: useRef(null),
     teammateDeadline: useRef(null),
     bio: useRef(null),
   };
@@ -220,10 +222,33 @@ function MemberProfilePage() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    setBranchesLoading(true);
+    getBranches()
+      .then((list) => {
+        if (!active) return;
+        setBranches(Array.isArray(list) ? list : []);
+        setBranchesError('');
+      })
+      .catch(() => {
+        if (!active) return;
+        setBranchesError(
+          'Could not refresh campus branches from server; showing fallback options.'
+        );
+      })
+      .finally(() => {
+        if (active) setBranchesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Keep draft synchronized with currentUser when not actively editing
   useEffect(() => {
     if (!isEditing && currentUser) {
-      setFormState(buildFormFromUser(currentUser));
+      setFormState(buildFormFromUser(currentUser, branches));
       setSkillsList(Array.isArray(currentUser.skills) ? currentUser.skills : []);
       setCertificates(
         Array.isArray(currentUser.certificates) ? currentUser.certificates : []
@@ -231,8 +256,34 @@ function MemberProfilePage() {
       setExperiences(
         Array.isArray(currentUser.experiences) ? currentUser.experiences : []
       );
+      setRemovedCertIds([]);
+      setRemovedExpIds([]);
     }
-  }, [currentUser, isEditing]);
+  }, [currentUser, branches, isEditing]);
+
+  const refreshMyAlumniPosts = useCallback(async () => {
+    if (!isAlumni || !currentUser?.id) {
+      setMyAlumniPosts([]);
+      return;
+    }
+
+    setAlumniPostsError('');
+    try {
+      const page = await feedService.getFeed({ postType: 'ALUMNI_POST', page: 0, size: 100 });
+      setMyAlumniPosts(
+        (page?.content || [])
+          .filter((post) => post.authorUserId === currentUser.id)
+          .map((post) => feedService.mapPostResponseToUi(post, currentUser.id))
+      );
+    } catch (err) {
+      setMyAlumniPosts([]);
+      setAlumniPostsError(err?.message || 'Unable to load your Alumni posts.');
+    }
+  }, [currentUser?.id, isAlumni]);
+
+  useEffect(() => {
+    refreshMyAlumniPosts();
+  }, [refreshMyAlumniPosts]);
 
   if (!currentUser) {
     return (
@@ -261,12 +312,8 @@ function MemberProfilePage() {
     );
   }
 
-  const myAlumniPosts = (alumniPosts || []).filter(
-    (p) => p.authorId === currentUser.id || p.author === currentUser.name
-  );
-
   const handleEnterEditMode = () => {
-    setFormState(buildFormFromUser(currentUser));
+    setFormState(buildFormFromUser(currentUser, branchesList));
     setSkillsList(Array.isArray(currentUser.skills) ? currentUser.skills : []);
     setCertificates(
       Array.isArray(currentUser.certificates) ? currentUser.certificates : []
@@ -274,19 +321,19 @@ function MemberProfilePage() {
     setExperiences(
       Array.isArray(currentUser.experiences) ? currentUser.experiences : []
     );
+    setRemovedCertIds([]);
+    setRemovedExpIds([]);
     setSkillInput('');
     setShowAddCert(false);
     setShowAddExp(false);
     setShowAvatarPicker(false);
-    setResumeInputMode(/^https?:\/\//i.test(currentUser.resumeUrl || '') ? 'url' : 'file');
-    setResumeUploadError('');
-    setResumeUploading(false);
+    setSaveError('');
     setErrors({});
     setIsEditing(true);
   };
 
   const handleCancelEdit = () => {
-    setFormState(buildFormFromUser(currentUser));
+    setFormState(buildFormFromUser(currentUser, branchesList));
     setSkillsList(Array.isArray(currentUser.skills) ? currentUser.skills : []);
     setCertificates(
       Array.isArray(currentUser.certificates) ? currentUser.certificates : []
@@ -294,19 +341,45 @@ function MemberProfilePage() {
     setExperiences(
       Array.isArray(currentUser.experiences) ? currentUser.experiences : []
     );
+    setRemovedCertIds([]);
+    setRemovedExpIds([]);
     setSkillInput('');
     setShowAddCert(false);
     setShowAddExp(false);
     setShowAvatarPicker(false);
-    setResumeInputMode(/^https?:\/\//i.test(currentUser.resumeUrl || '') ? 'url' : 'file');
-    setResumeUploadError('');
-    setResumeUploading(false);
+    setSaveError('');
     setErrors({});
     setIsEditing(false);
   };
 
   const validateProfile = () => {
     const nextErrors = {};
+
+    if (formState.name.trim().length < 2) {
+      nextErrors.name = 'Enter your full name (at least 2 characters).';
+    } else if (formState.name.trim().length > 150) {
+      nextErrors.name = 'Full name must be at most 150 characters.';
+    }
+
+    if (!formState.branchCode) {
+      nextErrors.branchCode = 'Select a valid branch.';
+    }
+
+    if (formState.usn.trim() && !/^[A-Za-z0-9]{5,20}$/.test(formState.usn.trim())) {
+      nextErrors.usn =
+        'Enter a valid USN (5-20 letters/digits without hyphens, e.g. 1IP22CS042).';
+    }
+
+    if (formState.bio.trim().length > 2000) {
+      nextErrors.bio = 'Bio must be at most 2000 characters.';
+    }
+
+    const liErr = validateLinkedInUrl(formState.linkedinUrl);
+    if (liErr) nextErrors.linkedinUrl = liErr;
+    const ghErr = validateGitHubUrl(formState.githubUrl);
+    if (ghErr) nextErrors.githubUrl = ghErr;
+    const portErr = validatePortfolioUrl(formState.portfolioUrl);
+    if (portErr) nextErrors.portfolioUrl = portErr;
 
     if (isAlumni) {
       if (!formState.jobRole.trim()) {
@@ -315,43 +388,25 @@ function MemberProfilePage() {
       if (!formState.company.trim()) {
         nextErrors.company = 'Company is mandatory for alumni mentors.';
       }
-      if (formState.name.trim() && formState.name.trim().length < 2) {
-        nextErrors.name = 'Enter your full name (at least 2 characters).';
+      const gradNum = Number.parseInt(formState.graduationYear.trim(), 10);
+      if (
+        !formState.graduationYear.trim() ||
+        !/^\d{4}$/.test(formState.graduationYear.trim()) ||
+        gradNum < 1970 ||
+        gradNum > 2100
+      ) {
+        nextErrors.graduationYear = 'Enter a valid 4-digit graduation year (1970-2100).';
       }
-      if (formState.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formState.email.trim())) {
-        nextErrors.email = 'Enter a valid email address.';
-      }
-      if (formState.usn.trim() && !/^[A-Za-z0-9-]{5,20}$/.test(formState.usn.trim())) {
-        nextErrors.usn = 'Enter a valid USN (5-20 alphanumeric characters, e.g. 1IP22CS042).';
-      }
-      const liErr = validateLinkedInUrl(formState.linkedinUrl);
-      if (liErr) nextErrors.linkedinUrl = liErr;
-      const ghErr = validateGitHubUrl(formState.githubUrl);
-      if (ghErr) nextErrors.githubUrl = ghErr;
-      const portErr = validatePortfolioUrl(formState.portfolioUrl);
-      if (portErr) nextErrors.portfolioUrl = portErr;
     } else {
-      if (formState.name.trim().length < 2) {
-        nextErrors.name = 'Enter your full name (at least 2 characters).';
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formState.email.trim())) {
-        nextErrors.email = 'Enter a valid email address.';
-      }
-      if (isStudent && !/^[A-Za-z0-9-]{5,20}$/.test(formState.usn.trim())) {
-        nextErrors.usn = 'Enter a valid USN (5-20 alphanumeric characters, e.g. 1IP22CS042).';
-      }
-      if (formState.bio.trim().length < 15) {
-        nextErrors.bio = 'Write a short bio of at least 15 characters.';
-      }
-      const liErr = validateLinkedInUrl(formState.linkedinUrl);
-      if (liErr) nextErrors.linkedinUrl = liErr;
-      const ghErr = validateGitHubUrl(formState.githubUrl);
-      if (ghErr) nextErrors.githubUrl = ghErr;
-      const portErr = validatePortfolioUrl(formState.portfolioUrl);
-      if (portErr) nextErrors.portfolioUrl = portErr;
-      if (resumeInputMode === 'url' && formState.resumeUrl.trim()) {
-        const resErr = validateResumeUrl(formState.resumeUrl);
-        if (resErr) nextErrors.resumeUrl = resErr;
+      if (formState.graduationYear.trim()) {
+        const gradNum = Number.parseInt(formState.graduationYear.trim(), 10);
+        if (
+          !/^\d{4}$/.test(formState.graduationYear.trim()) ||
+          gradNum < 2000 ||
+          gradNum > 2100
+        ) {
+          nextErrors.graduationYear = 'Enter a valid graduation year (2000-2100).';
+        }
       }
       if (formState.lookingForTeam) {
         if (!formState.teammateDeadline) {
@@ -373,10 +428,13 @@ function MemberProfilePage() {
     return nextErrors;
   };
 
-  const handleSaveProfile = (event) => {
+  const handleSaveProfile = async (event) => {
     event.preventDefault();
+    if (isSaving) return;
+
     const validationErrors = validateProfile();
     setErrors(validationErrors);
+    setSaveError('');
 
     const keys = Object.keys(validationErrors);
     if (keys.length > 0) {
@@ -400,93 +458,153 @@ function MemberProfilePage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const selectedBranch = branchesList.find((b) => b.code === formState.branchCode);
     const trimmedGradYear = formState.graduationYear.trim();
-    const nextYearOrBatch = isAlumni
-      ? trimmedGradYear
-        ? trimmedGradYear.toLowerCase().startsWith('class of')
-          ? trimmedGradYear
-          : `Class of ${trimmedGradYear}`
-        : formState.yearOrBatch.trim()
-      : formState.yearOrBatch.trim();
+    const parsedGradYear = trimmedGradYear ? Number.parseInt(trimmedGradYear, 10) : null;
 
-    updateCurrentUserProfile({
-      name: formState.name.trim() || currentUser.name,
-      email: formState.email.trim() || currentUser.email,
-      avatar: formState.avatar,
-      jobRole: formState.jobRole.trim(),
-      company: formState.company.trim(),
-      location: formState.location.trim(),
-      graduationYear: trimmedGradYear.replace(/^class of\s+/i, '') || currentUser.graduationYear,
-      yearOrBatch: nextYearOrBatch,
-      year: !isAlumni ? nextYearOrBatch || currentUser.year : currentUser.year,
-      usn: formState.usn.trim().toUpperCase(),
-      department: formState.department.trim(),
-      githubUrl: normalizeHttpUrl(formState.githubUrl),
-      linkedinUrl: normalizeHttpUrl(formState.linkedinUrl),
-      portfolioUrl: normalizeHttpUrl(formState.portfolioUrl),
-      ...( !isAlumni
-        ? {
-            resumeUrl: formState.resumeUrl.trim(),
-            resumeName:
-              formState.resumeUrl.trim() && !/^https?:\/\//i.test(formState.resumeUrl.trim())
-                ? formState.resumeName
-                : '',
-            resumeSize:
-              formState.resumeUrl.trim() && !/^https?:\/\//i.test(formState.resumeUrl.trim())
-                ? formState.resumeSize
-                : 0,
-          }
-        : {}),
-      skills: skillsList,
-      interests: parsedInterests,
-      mentorshipTopics: parsedTopics,
-      lookingForTeam: formState.lookingForTeam,
-      preferredTrack: formState.preferredTrack.trim() || 'Campus Sustainability',
-      teammateDeadline: formState.lookingForTeam ? formState.teammateDeadline : '',
-      teammateNote: formState.lookingForTeam ? formState.teammateNote.trim() : '',
-      teammateVisibility: formState.lookingForTeam ? formState.teammateVisibility : 'public',
-      teammateDepartments:
-        formState.lookingForTeam && formState.teammateVisibility === 'department'
-          ? formState.teammateDepartments
-          : [],
-      bio: formState.bio.trim(),
-      certificates,
-      experiences,
-    });
+    setIsSaving(true);
+    try {
+      await updateCurrentUserProfile(
+        {
+          name: formState.name.trim(),
+          avatar: sanitizeAvatarUrl(formState.avatar),
+          jobRole: formState.jobRole.trim(),
+          company: formState.company.trim(),
+          location: formState.location.trim(),
+          graduationYear: parsedGradYear,
+          academicYear: !isAlumni ? formState.yearOrBatch.trim() : undefined,
+          yearOrBatch: !isAlumni ? formState.yearOrBatch.trim() : undefined,
+          usn: formState.usn.trim().toUpperCase(),
+          branchCode: formState.branchCode,
+          department: selectedBranch?.name || formState.department || formState.branchCode,
+          githubUrl: normalizeHttpUrl(formState.githubUrl),
+          linkedinUrl: normalizeHttpUrl(formState.linkedinUrl),
+          portfolioUrl: normalizeHttpUrl(formState.portfolioUrl),
+          skills: skillsList,
+          interests: parsedInterests,
+          mentorshipTopics: parsedTopics,
+          lookingForTeam: Boolean(formState.lookingForTeam),
+          preferredTrack: formState.preferredTrack.trim(),
+          teammateDeadline: formState.lookingForTeam ? formState.teammateDeadline : '',
+          teammateNote: formState.lookingForTeam ? formState.teammateNote.trim() : '',
+          teammateVisibility: formState.lookingForTeam ? formState.teammateVisibility : 'public',
+          teammateDepartments:
+            formState.lookingForTeam && formState.teammateVisibility === 'department'
+              ? formState.teammateDepartments
+              : [],
+          bio: formState.bio.trim(),
+        },
+        branchesList
+      );
 
-    setErrors({});
-    setShowAddCert(false);
-    setShowAddExp(false);
-    setShowAvatarPicker(false);
-    setIsEditing(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    showToast({
-      type: 'success',
-      title: 'Profile updated',
-      message: 'Your changes have been saved and are now displayed on your profile.',
-    });
+      if (isStudent) {
+        let pendingDeletedCerts = [...removedCertIds];
+        for (const certId of removedCertIds) {
+          await deleteProfileCertificate(certId);
+          pendingDeletedCerts = pendingDeletedCerts.filter((id) => id !== certId);
+          setRemovedCertIds(pendingDeletedCerts);
+        }
+
+        let pendingDeletedExps = [...removedExpIds];
+        for (const expId of removedExpIds) {
+          await deleteProfileExperience(expId);
+          pendingDeletedExps = pendingDeletedExps.filter((id) => id !== expId);
+          setRemovedExpIds(pendingDeletedExps);
+        }
+
+        let updatedCerts = [...certificates];
+        for (const cert of certificates) {
+          if (!String(cert.id || '').startsWith('draft-')) continue;
+          const created = await addProfileCertificate(cert);
+          updatedCerts = updatedCerts.map((c) => (c.id === cert.id ? created : c));
+          setCertificates(updatedCerts);
+        }
+
+        let updatedExps = [...experiences];
+        for (const exp of experiences) {
+          if (!String(exp.id || '').startsWith('draft-')) continue;
+          const created = await addProfileExperience(exp);
+          updatedExps = updatedExps.map((e) => (e.id === exp.id ? created : e));
+          setExperiences(updatedExps);
+        }
+
+        await refreshCurrentUser();
+      }
+
+      setErrors({});
+      setSaveError('');
+      setShowAddCert(false);
+      setShowAddExp(false);
+      setShowAvatarPicker(false);
+      setIsEditing(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast({
+        type: 'success',
+        title: 'Profile updated',
+        message: 'Your changes have been saved to your profile.',
+      });
+    } catch (err) {
+      const backendFieldMap = {
+        fullName: 'name',
+        branchCode: 'branchCode',
+        graduationYear: 'graduationYear',
+        jobRole: 'jobRole',
+        company: 'company',
+        usn: 'usn',
+        bio: 'bio',
+        linkedinUrl: 'linkedinUrl',
+        githubUrl: 'githubUrl',
+        portfolioUrl: 'portfolioUrl',
+        teammateDeadline: 'teammateDeadline',
+        teammateBranches: 'teammateVisibility',
+      };
+      const mappedFieldErrors = {};
+      if (err?.fieldErrors && typeof err.fieldErrors === 'object') {
+        for (const [k, msg] of Object.entries(err.fieldErrors)) {
+          mappedFieldErrors[backendFieldMap[k] || k] = msg;
+        }
+      }
+      if (Object.keys(mappedFieldErrors).length > 0) {
+        setErrors(mappedFieldErrors);
+      }
+      const message = err?.message || 'Unable to save profile changes. Please try again.';
+      setSaveError(message);
+      showToast({
+        type: 'error',
+        title: 'Profile save failed',
+        message,
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const openTeammateModal = () => {
     const active = isTeammateRequestActive(currentUser);
+    const defaultCode = resolveBranchCode(
+      currentUser?.branchCode || currentUser?.department || '',
+      branchesList
+    );
     setTeammateForm({
-      domain: currentUser?.preferredTrack || 'Campus Sustainability',
+      domain: currentUser?.preferredTrack || '',
       note: active ? currentUser?.teammateNote || '' : '',
       deadline: active ? currentUser?.teammateDeadline || '' : '',
       visibility: active ? currentUser?.teammateVisibility || 'public' : 'public',
       departments:
         active && Array.isArray(currentUser?.teammateDepartments)
-          ? currentUser.teammateDepartments
-          : currentUser?.department
-          ? [currentUser.department]
-          : [],
+          ? resolveTeammateBranchCodes(currentUser.teammateDepartments, branchesList)
+          : defaultCode
+            ? [defaultCode]
+            : [],
     });
     setTeammateError('');
     setIsTeammateModalOpen(true);
   };
 
-  const handleSaveTeammateRequest = (e) => {
+  const handleSaveTeammateRequest = async (e) => {
     e.preventDefault();
+    if (isTeammateSaving) return;
+
     if (!teammateForm.deadline) {
       setTeammateError('Please mention a deadline for your teammate search.');
       return;
@@ -502,41 +620,71 @@ function MemberProfilePage() {
       setTeammateError('Please select at least one department for department-specific visibility.');
       return;
     }
-    updateCurrentUserProfile({
-      lookingForTeam: true,
-      preferredTrack: teammateForm.domain.trim() || 'Campus Sustainability',
-      teammateNote: teammateForm.note.trim(),
-      teammateDeadline: teammateForm.deadline,
-      teammateVisibility: teammateForm.visibility || 'public',
-      teammateDepartments:
-        teammateForm.visibility === 'department' ? teammateForm.departments : [],
-    });
+
+    setIsTeammateSaving(true);
     setTeammateError('');
-    setIsTeammateModalOpen(false);
-    showToast({
-      type: 'success',
-      title: 'Teammate request posted',
-      message: `Visible (${getVisibilityBadgeLabel(
-        teammateForm.visibility,
-        teammateForm.departments
-      )}) until ${formatLastUpdated(teammateForm.deadline)}.`,
-    });
+    try {
+      await updateCurrentUserProfile(
+        {
+          lookingForTeam: true,
+          preferredTrack: teammateForm.domain.trim(),
+          teammateNote: teammateForm.note.trim(),
+          teammateDeadline: teammateForm.deadline,
+          teammateVisibility: teammateForm.visibility || 'public',
+          teammateDepartments:
+            teammateForm.visibility === 'department'
+              ? resolveTeammateBranchCodes(teammateForm.departments, branchesList)
+              : [],
+        },
+        branchesList
+      );
+      setIsTeammateModalOpen(false);
+      showToast({
+        type: 'success',
+        title: 'Teammate request posted',
+        message: `Visible (${getVisibilityBadgeLabel(
+          teammateForm.visibility,
+          teammateForm.departments
+        )}) until ${formatLastUpdated(teammateForm.deadline)}.`,
+      });
+    } catch (err) {
+      const msg = err?.message || 'Unable to save teammate request.';
+      setTeammateError(msg);
+      showToast({ type: 'error', title: 'Save failed', message: msg });
+    } finally {
+      setIsTeammateSaving(false);
+    }
   };
 
-  const handleClearTeammateRequest = () => {
-    updateCurrentUserProfile({
-      lookingForTeam: false,
-      teammateDeadline: '',
-      teammateNote: '',
-      teammateVisibility: 'public',
-      teammateDepartments: [],
-    });
-    setIsTeammateModalOpen(false);
-    showToast({
-      type: 'info',
-      title: 'Teammate request removed',
-      message: 'Your teammate search request is no longer visible.',
-    });
+  const handleClearTeammateRequest = async () => {
+    if (isTeammateSaving) return;
+    setIsTeammateSaving(true);
+    setTeammateError('');
+    try {
+      await updateCurrentUserProfile(
+        {
+          lookingForTeam: false,
+          preferredTrack: '',
+          teammateDeadline: '',
+          teammateNote: '',
+          teammateVisibility: 'public',
+          teammateDepartments: [],
+        },
+        branchesList
+      );
+      setIsTeammateModalOpen(false);
+      showToast({
+        type: 'info',
+        title: 'Teammate request removed',
+        message: 'Your teammate search request is no longer visible.',
+      });
+    } catch (err) {
+      const msg = err?.message || 'Unable to clear teammate request.';
+      setTeammateError(msg);
+      showToast({ type: 'error', title: 'Update failed', message: msg });
+    } finally {
+      setIsTeammateSaving(false);
+    }
   };
 
   const handleAddCertificate = (e) => {
@@ -545,12 +693,29 @@ function MemberProfilePage() {
       showToast({ type: 'error', title: 'Missing title', message: 'Enter certificate title.' });
       return;
     }
+    if (!newCert.issuer.trim()) {
+      showToast({
+        type: 'error',
+        title: 'Missing issuer',
+        message: 'Enter issuing organization.',
+      });
+      return;
+    }
+    if (newCert.issueDate.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(newCert.issueDate.trim())) {
+      showToast({
+        type: 'error',
+        title: 'Invalid date',
+        message: 'Issue date must be in YYYY-MM-DD format.',
+      });
+      return;
+    }
     const createdCert = {
-      id: `cert-${Date.now()}`,
+      id: `draft-cert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: newCert.title.trim(),
-      issuer: newCert.issuer.trim() || 'Verified Authority',
+      issuer: newCert.issuer.trim(),
       url: newCert.url.trim(),
-      issueDate: newCert.issueDate.trim() || 'Recently Issued',
+      credentialUrl: newCert.url.trim(),
+      issueDate: newCert.issueDate.trim(),
     };
     setCertificates((prev) => [...prev, createdCert]);
     setNewCert({ title: '', issuer: '', url: '', issueDate: '' });
@@ -558,6 +723,9 @@ function MemberProfilePage() {
   };
 
   const handleRemoveCertificate = (certId) => {
+    if (certId && !String(certId).startsWith('draft-')) {
+      setRemovedCertIds((prev) => (prev.includes(certId) ? prev : [...prev, certId]));
+    }
     setCertificates((prev) => prev.filter((c) => c.id !== certId));
   };
 
@@ -568,10 +736,12 @@ function MemberProfilePage() {
       return;
     }
     const createdExp = {
-      id: `exp-${Date.now()}`,
+      id: `draft-exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: newExp.role.trim(),
+      roleTitle: newExp.role.trim(),
       company: newExp.company.trim(),
-      duration: newExp.duration.trim() || 'Present',
+      duration: newExp.duration.trim(),
+      durationLabel: newExp.duration.trim(),
       description: newExp.description.trim(),
     };
     setExperiences((prev) => [...prev, createdExp]);
@@ -580,6 +750,9 @@ function MemberProfilePage() {
   };
 
   const handleRemoveExperience = (expId) => {
+    if (expId && !String(expId).startsWith('draft-')) {
+      setRemovedExpIds((prev) => (prev.includes(expId) ? prev : [...prev, expId]));
+    }
     setExperiences((prev) => prev.filter((e) => e.id !== expId));
   };
 
@@ -608,53 +781,6 @@ function MemberProfilePage() {
         handleAddSkill(skillInput.trim());
         setSkillInput('');
       }
-    }
-  };
-
-  const handleAvatarFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      showToast({
-        type: 'error',
-        title: 'File too large',
-        message: 'Profile photo must be under 5MB.',
-      });
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result;
-      if (dataUrl) {
-        setFormState((prev) => ({ ...prev, avatar: dataUrl }));
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleEditResumeFile = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !currentUser?.id) return;
-    const err = validateResumeFile(file);
-    if (err) {
-      setResumeUploadError(err);
-      return;
-    }
-    setResumeUploadError('');
-    setResumeUploading(true);
-    try {
-      const uploaded = await uploadStudentResume(currentUser.id, file);
-      setFormState((prev) => ({
-        ...prev,
-        resumeUrl: uploaded.resumeUrl,
-        resumeName: uploaded.resumeName,
-        resumeSize: uploaded.resumeSize,
-      }));
-    } catch (uploadErr) {
-      setResumeUploadError(uploadErr?.message || 'Resume upload failed.');
-    } finally {
-      setResumeUploading(false);
     }
   };
 
@@ -716,7 +842,7 @@ function MemberProfilePage() {
     setIsAlumniPostOpen(true);
   };
 
-  const handlePublishAlumniPost = (e) => {
+  const handlePublishAlumniPost = async (e) => {
     e.preventDefault();
     if (!alumniPostForm.title.trim() || !alumniPostForm.content.trim()) {
       showToast({
@@ -738,20 +864,30 @@ function MemberProfilePage() {
       fileAttachment: alumniPostForm.fileAttachment,
       isPinned: Boolean(alumniPostForm.isPinned),
     };
-    if (editingAlumniPostId) {
-      updateAlumniPost(editingAlumniPostId, payload);
+    try {
+      if (editingAlumniPostId) {
+        await feedService.updatePost(editingAlumniPostId, payload);
+        showToast({
+          type: 'success',
+          title: 'Post Updated',
+          message: 'Your alumni post changes are now live on the Campus Feed.',
+        });
+      } else {
+        await feedService.createAlumniPost(payload);
+        showToast({
+          type: 'success',
+          title: 'Post Published!',
+          message: 'Your alumni broadcast post is now live on the Campus Feed.',
+        });
+      }
+      await refreshMyAlumniPosts();
+    } catch (err) {
       showToast({
-        type: 'success',
-        title: 'Post Updated',
-        message: 'Your alumni post changes are now live on the Campus Feed.',
+        type: 'error',
+        title: 'Unable to save post',
+        message: err?.message || 'Please try again.',
       });
-    } else {
-      addAlumniPost(payload);
-      showToast({
-        type: 'success',
-        title: 'Post Published!',
-        message: 'Your alumni broadcast post is now live on the Campus Feed.',
-      });
+      return;
     }
     setEditingAlumniPostId(null);
     setAlumniPostForm({
@@ -802,6 +938,7 @@ function MemberProfilePage() {
                   type="button"
                   className="btn btn-outline btn-sm"
                   onClick={handleCancelEdit}
+                  disabled={isSaving}
                 >
                   Cancel
                 </button>
@@ -809,8 +946,9 @@ function MemberProfilePage() {
                   type="submit"
                   form="my-profile-form"
                   className="btn btn-primary btn-sm"
+                  disabled={isSaving}
                 >
-                  Save
+                  {isSaving ? 'Saving...' : 'Save'}
                 </button>
               </div>
             </>
@@ -868,7 +1006,7 @@ function MemberProfilePage() {
                     <span className="tag">{currentUser.roleLabel}</span>
                     {displayYearOrBatch && <span className="tag">{displayYearOrBatch}</span>}
                     {isAlumni && (
-                      <AlumniVerificationBadge record={liveAlumniRecord} showNonApproved />
+                      <AlumniVerificationBadge record={currentUser} showNonApproved />
                     )}
                   </div>
                   <h2 className="profile-detail-name">{currentUser.name}</h2>
@@ -905,8 +1043,8 @@ function MemberProfilePage() {
                       <p style={{ margin: 0 }}>
                         Your alumni verification application was marked{' '}
                         <strong>REJECTED</strong>
-                        {liveAlumniRecord?.verificationReason
-                          ? `: ${liveAlumniRecord.verificationReason}`
+                        {currentUser?.verificationNote || currentUser?.verificationReason
+                          ? `: ${currentUser.verificationNote || currentUser.verificationReason}`
                           : ' by an administrator.'}
                       </p>
                     </>
@@ -1167,7 +1305,18 @@ function MemberProfilePage() {
                     </button>
                   </div>
 
-                  {myAlumniPosts.length === 0 ? (
+                  {alumniPostsError ? (
+                    <div className="card-muted" role="alert">
+                      <p>{alumniPostsError}</p>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={refreshMyAlumniPosts}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : myAlumniPosts.length === 0 ? (
                     <p className="empty-subtext">
                       You haven&apos;t published any alumni posts yet. Click &quot;+ Post&quot; to
                       share guidance or an AMA on the Campus Live Feed.
@@ -1240,18 +1389,24 @@ function MemberProfilePage() {
                             <button
                               type="button"
                               className="btn btn-outline btn-sm"
-                              onClick={() => {
-                                const updated = togglePinFeedPost({
-                                  postType: FEED_POST_TYPES.ALUMNI_POST,
-                                  postId: post.id,
-                                });
+                              onClick={async () => {
+                                try {
+                                  const updated = await feedService.togglePin(post.id);
+                                  await refreshMyAlumniPosts();
                                 showToast({
                                   type: 'success',
-                                  title: updated.isPinned ? 'Post Pinned' : 'Post Unpinned',
-                                  message: updated.isPinned
+                                  title: updated.pinned ? 'Post Pinned' : 'Post Unpinned',
+                                  message: updated.pinned
                                     ? `"${post.title}" pinned on the feed.`
                                     : `"${post.title}" unpinned.`,
                                 });
+                                } catch (err) {
+                                  showToast({
+                                    type: 'error',
+                                    title: 'Unable to update pin',
+                                    message: err?.message || 'Please try again.',
+                                  });
+                                }
                               }}
                             >
                               {post.isPinned ? 'Unpin' : '📌 Pin'}
@@ -1268,14 +1423,23 @@ function MemberProfilePage() {
                                 <button
                                   type="button"
                                   className="btn btn-danger btn-sm"
-                                  onClick={() => {
-                                    deleteAlumniPost(post.id);
+                                  onClick={async () => {
+                                    try {
+                                      await feedService.deletePost(post.id);
+                                      await refreshMyAlumniPosts();
                                     setConfirmDeletePostId(null);
                                     showToast({
                                       type: 'info',
                                       title: 'Post Deleted',
                                       message: `Removed "${post.title}".`,
                                     });
+                                    } catch (err) {
+                                      showToast({
+                                        type: 'error',
+                                        title: 'Unable to delete post',
+                                        message: err?.message || 'Please try again.',
+                                      });
+                                    }
                                   }}
                                 >
                                   Confirm Delete
@@ -1300,6 +1464,7 @@ function MemberProfilePage() {
                           </div>
                           <AlumniPostInteractions
                             post={post}
+                            onChange={refreshMyAlumniPosts}
                             extraActions={
                               post.linkUrl ? (
                                 <a
@@ -1336,6 +1501,13 @@ function MemberProfilePage() {
               onSubmit={handleSaveProfile}
               noValidate
             >
+              {saveError && (
+                <div className="error-summary" role="alert">
+                  <h3>Unable to save profile</h3>
+                  <p style={{ margin: 0 }}>{saveError}</p>
+                </div>
+              )}
+
               {errorEntries.length > 0 && (
                 <div className="error-summary" role="alert">
                   <h3>Please fix {errorEntries.length} error(s):</h3>
@@ -1362,19 +1534,18 @@ function MemberProfilePage() {
                   <div className="profile-photo-meta">
                     <h3 className="profile-photo-title">Profile Picture</h3>
                     <p className="card-muted">
-                      Add or change your profile picture. Supported formats: JPG, PNG, WebP (max
-                      5MB).
+                      Choose a preset avatar for your profile. Custom image file upload is deferred until cloud file storage is enabled.
                     </p>
                     <div className="profile-photo-actions">
-                      <label className="btn btn-primary btn-sm profile-upload-btn">
-                        <span>📷 Upload Photo</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          onChange={handleAvatarFileUpload}
-                        />
-                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled
+                        aria-disabled="true"
+                        title="Custom avatar image upload is deferred pending cloud storage integration"
+                      >
+                        📷 Upload Photo (Coming Soon)
+                      </button>
                       <button
                         type="button"
                         className="btn btn-outline btn-sm"
@@ -1473,7 +1644,7 @@ function MemberProfilePage() {
               <div className="two-col-grid">
                 <div className="form-field">
                   <label htmlFor="prof-name" className="form-label">
-                    Full Name {isAlumni && <span className="field-optional">(Optional)</span>}
+                    Full Name <span className="field-required">*</span>
                   </label>
                   <input
                     ref={refs.name}
@@ -1494,30 +1665,29 @@ function MemberProfilePage() {
 
                 <div className="form-field">
                   <label htmlFor="prof-email" className="form-label">
-                    University Email {isAlumni && <span className="field-optional">(Optional)</span>}
+                    University Email
                   </label>
                   <input
                     ref={refs.email}
                     id="prof-email"
                     type="email"
-                    className={`form-input ${errors.email ? 'input-invalid' : ''}`}
+                    className="form-input"
                     value={formState.email}
-                    onChange={(e) => setFormState({ ...formState, email: e.target.value })}
-                    aria-invalid={Boolean(errors.email)}
-                    aria-describedby={errors.email ? 'prof-email-err' : undefined}
+                    disabled
+                    readOnly
+                    aria-readonly="true"
+                    aria-describedby="prof-email-help"
                   />
-                  {errors.email && (
-                    <span id="prof-email-err" className="field-error">
-                      {errors.email}
-                    </span>
-                  )}
+                  <span id="prof-email-help" className="card-muted" style={{ fontSize: '0.8rem' }}>
+                    Linked to your authentication account and cannot be changed here.
+                  </span>
                 </div>
               </div>
 
               <div className="two-col-grid">
                 <div className="form-field">
                   <label htmlFor="prof-usn" className="form-label">
-                    USN {!isStudent && <span className="field-optional">(Optional)</span>}
+                    USN <span className="field-optional">(Optional)</span>
                   </label>
                   <input
                     ref={refs.usn}
@@ -1539,26 +1709,48 @@ function MemberProfilePage() {
 
                 <div className="form-field">
                   <label htmlFor="prof-dept" className="form-label">
-                    Branch / Department ({TOTAL_CAMPUS_BRANCHES} Branches){' '}
-                    {!isStudent && <span className="field-optional">(Optional)</span>}
+                    Branch / Department ({branchesList.length} Branches){' '}
+                    <span className="field-required">*</span>
                   </label>
                   <select
+                    ref={refs.branchCode}
                     id="prof-dept"
-                    className="form-select"
-                    value={formState.department}
-                    onChange={(e) => setFormState({ ...formState, department: e.target.value })}
+                    className={`form-select ${errors.branchCode ? 'input-invalid' : ''}`}
+                    value={formState.branchCode}
+                    disabled={branchesLoading && branchesList.length === 0}
+                    aria-invalid={Boolean(errors.branchCode)}
+                    aria-describedby={errors.branchCode ? 'prof-dept-err' : undefined}
+                    onChange={(e) => {
+                      const code = e.target.value;
+                      const found = branchesList.find((b) => b.code === code);
+                      setFormState({
+                        ...formState,
+                        branchCode: code,
+                        department: found?.name || code,
+                      });
+                    }}
                   >
                     <option value="">Select your branch</option>
-                    {CAMPUS_BRANCHES.map((branch) => (
-                      <option key={branch.code} value={branch.name}>
-                        {branch.label}
+                    {branchesList.map((branch) => (
+                      <option key={branch.code} value={branch.code}>
+                        {branch.label || `${branch.code} — ${branch.name}`}
                       </option>
                     ))}
-                    {formState.department &&
-                      !CAMPUS_BRANCHES.some((b) => b.name === formState.department) && (
-                        <option value={formState.department}>{formState.department}</option>
+                    {formState.branchCode &&
+                      !branchesList.some((b) => b.code === formState.branchCode) && (
+                        <option value={formState.branchCode}>{formState.branchCode}</option>
                       )}
                   </select>
+                  {branchesError && (
+                    <span className="card-muted" style={{ fontSize: '0.8rem' }}>
+                      {branchesError}
+                    </span>
+                  )}
+                  {errors.branchCode && (
+                    <span id="prof-dept-err" className="field-error">
+                      {errors.branchCode}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1579,18 +1771,28 @@ function MemberProfilePage() {
                   </div>
                   <div className="form-field">
                     <label htmlFor="prof-grad-year" className="form-label">
-                      Graduation Year <span className="field-optional">(Optional)</span>
+                      Graduation Year <span className="field-required">*</span>
                     </label>
                     <input
+                      ref={refs.graduationYear}
                       id="prof-grad-year"
                       type="text"
-                      className="form-input"
+                      inputMode="numeric"
+                      className={`form-input ${errors.graduationYear ? 'input-invalid' : ''}`}
                       placeholder="e.g. 2020"
                       value={formState.graduationYear}
                       onChange={(e) =>
                         setFormState({ ...formState, graduationYear: e.target.value })
                       }
+                      aria-invalid={Boolean(errors.graduationYear)}
+                      aria-describedby={errors.graduationYear ? 'prof-grad-year-err' : undefined}
+                      required
                     />
+                    {errors.graduationYear && (
+                      <span id="prof-grad-year-err" className="field-error">
+                        {errors.graduationYear}
+                      </span>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1708,13 +1910,15 @@ function MemberProfilePage() {
                       label="Teammate Search Visibility"
                       visibility={formState.teammateVisibility}
                       onVisibilityChange={(val) =>
-                        setFormState({ ...formState, teammateVisibility: val })
+                        setFormState((prev) => ({ ...prev, teammateVisibility: val }))
                       }
                       targetDepartments={formState.teammateDepartments}
                       onDepartmentsChange={(depts) =>
-                        setFormState({ ...formState, teammateDepartments: depts })
+                        setFormState((prev) => ({ ...prev, teammateDepartments: depts }))
                       }
-                      defaultDepartment={formState.department || currentUser?.department || ''}
+                      defaultDepartment={formState.branchCode || currentUser?.branchCode || ''}
+                      branches={branchesList}
+                      valueKey="code"
                       error={errors.teammateVisibility}
                     />
                   )}
@@ -1810,126 +2014,22 @@ function MemberProfilePage() {
 
                 {!isAlumni && (
                   <div className="form-field">
-                    <span className="form-label">Resume (PDF, DOC, DOCX or URL)</span>
-                    <div className="pro-resume-mode-tabs" role="group" aria-label="Resume method">
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${
-                          resumeInputMode === 'file' ? 'btn-primary' : 'btn-outline'
-                        }`}
-                        onClick={() => {
-                          setResumeInputMode('file');
-                          if (/^https?:\/\//i.test(formState.resumeUrl)) {
-                            setFormState((prev) => ({
-                              ...prev,
-                              resumeUrl: '',
-                              resumeName: '',
-                              resumeSize: 0,
-                            }));
-                          }
-                        }}
-                      >
-                        Upload File
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${
-                          resumeInputMode === 'url' ? 'btn-primary' : 'btn-outline'
-                        }`}
-                        onClick={() => {
-                          setResumeInputMode('url');
-                          if (formState.resumeUrl.startsWith('data:')) {
-                            setFormState((prev) => ({
-                              ...prev,
-                              resumeUrl: '',
-                              resumeName: '',
-                              resumeSize: 0,
-                            }));
-                          }
-                        }}
-                      >
-                        Resume URL
-                      </button>
-                    </div>
-
-                    {resumeInputMode === 'url' ? (
-                      <>
-                        <input
-                          ref={refs.resumeUrl}
-                          id="prof-resume-url"
-                          type="text"
-                          inputMode="url"
-                          className={`form-input ${errors.resumeUrl ? 'input-invalid' : ''}`}
-                          placeholder="https://drive.google.com/file/d/... or https://.../resume.pdf"
-                          value={/^https?:\/\//i.test(formState.resumeUrl) ? formState.resumeUrl : ''}
-                          onChange={(e) =>
-                            setFormState((prev) => ({
-                              ...prev,
-                              resumeUrl: e.target.value,
-                              resumeName: '',
-                              resumeSize: 0,
-                            }))
-                          }
-                          aria-invalid={Boolean(errors.resumeUrl)}
-                          aria-describedby={errors.resumeUrl ? 'prof-resume-err' : undefined}
-                        />
-                        {errors.resumeUrl && (
-                          <span id="prof-resume-err" className="field-error">
-                            {errors.resumeUrl}
-                          </span>
-                        )}
-                      </>
-                    ) : (
+                    <span className="form-label">Resume (PDF Upload)</span>
+                    <div className="pro-resume-box">
                       <div className="pro-resume-btn-row">
-                        <input
-                          ref={resumeFileInputRef}
-                          type="file"
-                          accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                          className="sr-only"
-                          aria-label="Upload resume file"
-                          onChange={handleEditResumeFile}
-                        />
                         <button
                           type="button"
                           className="btn btn-outline btn-sm"
-                          disabled={resumeUploading}
-                          onClick={() => resumeFileInputRef.current?.click()}
+                          disabled
+                          aria-disabled="true"
                         >
-                          {resumeUploading
-                            ? 'Uploading...'
-                            : formState.resumeUrl.startsWith('data:')
-                            ? 'Replace Resume File'
-                            : 'Upload Resume'}
+                          Upload Resume (Coming Soon)
                         </button>
-                        {formState.resumeUrl.startsWith('data:') && (
-                          <>
-                            <span className="pro-links-helper">
-                              {formState.resumeName || 'Resume'}
-                              {formState.resumeSize
-                                ? ` (${formatFileSize(formState.resumeSize)})`
-                                : ''}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() =>
-                                setFormState((prev) => ({
-                                  ...prev,
-                                  resumeUrl: '',
-                                  resumeName: '',
-                                  resumeSize: 0,
-                                }))
-                              }
-                            >
-                              Remove
-                            </button>
-                          </>
-                        )}
-                        {resumeUploadError && (
-                          <span className="field-error">{resumeUploadError}</span>
-                        )}
+                        <span className="pro-links-helper">
+                          Resume file storage is deferred until cloud file storage is enabled. Use Portfolio URL above to link an external profile or resume page.
+                        </span>
                       </div>
-                    )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -2125,7 +2225,7 @@ function MemberProfilePage() {
                       <div className="two-col-grid">
                         <div className="form-field">
                           <label htmlFor="cert-new-issuer" className="form-label">
-                            Issuing Organization
+                            Issuing Organization *
                           </label>
                           <input
                             id="cert-new-issuer"
@@ -2138,13 +2238,12 @@ function MemberProfilePage() {
                         </div>
                         <div className="form-field">
                           <label htmlFor="cert-new-date" className="form-label">
-                            Issue Date
+                            Issue Date <span className="field-optional">(Optional)</span>
                           </label>
                           <input
                             id="cert-new-date"
-                            type="text"
+                            type="date"
                             className="form-input"
-                            placeholder="e.g. October 2026"
                             value={newCert.issueDate}
                             onChange={(e) => setNewCert({ ...newCert, issueDate: e.target.value })}
                           />
@@ -2365,13 +2464,14 @@ function MemberProfilePage() {
               )}
 
               <div className="profile-edit-actions-bar">
-                <button type="submit" className="btn btn-primary">
-                  Save
+                <button type="submit" className="btn btn-primary" disabled={isSaving}>
+                  {isSaving ? 'Saving...' : 'Save'}
                 </button>
                 <button
                   type="button"
                   className="btn btn-outline"
                   onClick={handleCancelEdit}
+                  disabled={isSaving}
                 >
                   Cancel
                 </button>
@@ -2401,6 +2501,7 @@ function MemberProfilePage() {
                 className="modal-close-btn"
                 onClick={() => setIsTeammateModalOpen(false)}
                 aria-label="Close modal"
+                disabled={isTeammateSaving}
               >
                 &times;
               </button>
@@ -2464,15 +2565,17 @@ function MemberProfilePage() {
                 label="Post Visibility (Who can see this teammate request)"
                 visibility={teammateForm.visibility}
                 onVisibilityChange={(val) => {
-                  setTeammateForm({ ...teammateForm, visibility: val });
+                  setTeammateForm((prev) => ({ ...prev, visibility: val }));
                   if (teammateError) setTeammateError('');
                 }}
                 targetDepartments={teammateForm.departments}
                 onDepartmentsChange={(depts) => {
-                  setTeammateForm({ ...teammateForm, departments: depts });
+                  setTeammateForm((prev) => ({ ...prev, departments: depts }));
                   if (teammateError && depts.length > 0) setTeammateError('');
                 }}
-                defaultDepartment={currentUser?.department || ''}
+                defaultDepartment={currentUser?.branchCode || ''}
+                branches={branchesList}
+                valueKey="code"
               />
 
               {teammateError && (
@@ -2487,6 +2590,7 @@ function MemberProfilePage() {
                     type="button"
                     className="btn btn-danger btn-sm"
                     onClick={handleClearTeammateRequest}
+                    disabled={isTeammateSaving}
                   >
                     Stop Searching
                   </button>
@@ -2495,11 +2599,12 @@ function MemberProfilePage() {
                   type="button"
                   className="btn btn-outline"
                   onClick={() => setIsTeammateModalOpen(false)}
+                  disabled={isTeammateSaving}
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  Save Request
+                <button type="submit" className="btn btn-primary" disabled={isTeammateSaving}>
+                  {isTeammateSaving ? 'Saving...' : 'Save Request'}
                 </button>
               </div>
             </form>

@@ -1,6 +1,5 @@
 import { useState, useMemo } from 'react';
 import { useToast } from '../../hooks/useToast';
-import { formatFileSize } from '../../utils/professionalLinks';
 
 export function EventsSection({
   events = [],
@@ -40,7 +39,7 @@ export function EventsSection({
     setShowForm(false);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (form.title.trim().length < 3 || !form.date || !form.venue.trim()) {
       showToast({
@@ -50,16 +49,24 @@ export function EventsSection({
       });
       return;
     }
-    onSaveEvent(form, editingId);
-    showToast({
-      type: 'success',
-      title: editingId ? 'Event updated' : 'Event organized',
-      message: `"${form.title.trim()}" saved.`,
-    });
-    resetForm();
+    try {
+      await onSaveEvent(form, editingId);
+      showToast({
+        type: 'success',
+        title: editingId ? 'Event updated' : 'Event organized',
+        message: `"${form.title.trim()}" saved.`,
+      });
+      resetForm();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save event',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
-  const handleAddRegistrant = (e) => {
+  const handleAddRegistrant = async (e) => {
     e.preventDefault();
     if (!activeEvent) return;
     if (regForm.memberName.trim().length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(regForm.email.trim())) {
@@ -70,13 +77,21 @@ export function EventsSection({
       });
       return;
     }
-    onAddRegistration(activeEvent.id, activeEvent.title, regForm);
-    setRegForm({ memberName: '', email: '' });
-    showToast({
-      type: 'success',
-      title: 'Registration added',
-      message: `${regForm.memberName.trim()} registered for ${activeEvent.title}.`,
-    });
+    try {
+      await onAddRegistration(activeEvent.id, activeEvent.title, regForm);
+      setRegForm({ memberName: '', email: '' });
+      showToast({
+        type: 'success',
+        title: 'Registration added',
+        message: `${regForm.memberName.trim()} registered for ${activeEvent.title}.`,
+      });
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to register attendee',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   return (
@@ -259,13 +274,21 @@ export function EventsSection({
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          onDeleteEvent(ev);
-                          showToast({
-                            type: 'info',
-                            title: 'Event removed',
-                            message: `Deleted "${ev.title}".`,
-                          });
+                        onClick={async () => {
+                          try {
+                            await onDeleteEvent(ev);
+                            showToast({
+                              type: 'info',
+                              title: 'Event removed',
+                              message: `Deleted "${ev.title}".`,
+                            });
+                          } catch (err) {
+                            showToast({
+                              type: 'error',
+                              title: 'Unable to delete event',
+                              message: err?.message || 'Please try again.',
+                            });
+                          }
                         }}
                       >
                         Delete
@@ -333,15 +356,28 @@ export function EventsSection({
                               className="form-select cdash-inline-select"
                               value={reg.status}
                               aria-label={`Attendance status for ${reg.memberName}`}
-                              onChange={(e) =>
-                                onUpdateRegistrationStatus(
-                                  activeEvent.id,
-                                  activeEvent.title,
-                                  reg.id,
-                                  reg.memberName,
-                                  e.target.value
-                                )
-                              }
+                              onChange={async (e) => {
+                                try {
+                                  await onUpdateRegistrationStatus(
+                                    activeEvent.id,
+                                    activeEvent.title,
+                                    reg.id,
+                                    reg.memberName,
+                                    e.target.value
+                                  );
+                                  showToast({
+                                    type: 'success',
+                                    title: 'Attendance updated',
+                                    message: `${reg.memberName} is marked ${e.target.value}.`,
+                                  });
+                                } catch (err) {
+                                  showToast({
+                                    type: 'error',
+                                    title: 'Unable to update attendance',
+                                    message: err?.message || 'Please try again.',
+                                  });
+                                }
+                              }}
                             >
                               <option value="Registered">Registered</option>
                               <option value="Checked In">Checked In</option>
@@ -387,48 +423,36 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
     });
   }, [resources, catFilter, query]);
 
-  const handleFileSelect = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      showToast({
-        type: 'error',
-        title: 'File too large',
-        message: 'Choose a file smaller than 2 MB or paste an external document link.',
-      });
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setForm((prev) => ({
-        ...prev,
-        title: prev.title || file.name.replace(/\.[^.]+$/, ''),
-        fileName: file.name,
-        fileSize: formatFileSize(file.size),
-        url: String(ev.target?.result || ''),
-      }));
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (form.title.trim().length < 2 || !form.url.trim()) {
+    if (form.title.trim().length < 2 || !/^https?:\/\//i.test(form.url.trim())) {
       showToast({
         type: 'error',
         title: 'Resource incomplete',
-        message: 'Provide a resource title and upload a file or enter a document URL.',
+        message: 'Provide a resource title and a valid external document URL.',
       });
       return;
     }
-    onAddResource(form);
-    setForm({ title: '', category: 'PDF', url: '', fileName: '', fileSize: '', description: '' });
-    setShowForm(false);
-    showToast({
-      type: 'success',
-      title: 'Resource uploaded',
-      message: `"${form.title.trim()}" added to community resources.`,
-    });
+    try {
+      await onAddResource({
+        ...form,
+        fileName: 'External Link',
+        fileSize: 'External Link',
+      });
+      setForm({ title: '', category: 'PDF', url: '', fileName: '', fileSize: '', description: '' });
+      setShowForm(false);
+      showToast({
+        type: 'success',
+        title: 'Resource link added',
+        message: `"${form.title.trim()}" added to community resources.`,
+      });
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to add resource link',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   return (
@@ -437,7 +461,7 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
         <div>
           <h2>Resources Management</h2>
           <p className="cdash-section-desc">
-            Upload and organize community PDFs, guidelines, templates, and meeting records.
+            Organize community resources by metadata and external document links. File uploads are not supported.
           </p>
         </div>
         <button
@@ -445,13 +469,13 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
           className="btn btn-primary btn-sm"
           onClick={() => setShowForm((prev) => !prev)}
         >
-          {showForm ? 'Close Form' : '+ Upload Resource'}
+          {showForm ? 'Close Form' : '+ Add Resource'}
         </button>
       </div>
 
       {showForm && (
         <form className="cdash-form-card" onSubmit={handleSubmit}>
-          <h3>Upload Document or Add Link</h3>
+          <h3>Add External Resource Link</h3>
           <div className="cdash-form-grid">
             <div className="form-field">
               <label htmlFor="res-title" className="form-label">Document Title *</label>
@@ -481,30 +505,13 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
           </div>
           <div className="cdash-form-grid">
             <div className="form-field">
-              <label htmlFor="res-file" className="form-label">Upload File (PDF, DOC, TXT, max 2MB)</label>
-              <input
-                id="res-file"
-                type="file"
-                accept=".pdf,.doc,.docx,.txt,.md,.csv"
-                className="form-input"
-                onChange={handleFileSelect}
-              />
-            </div>
-            <div className="form-field">
-              <label htmlFor="res-url" className="form-label">Or Document URL *</label>
+              <label htmlFor="res-url" className="form-label">External Document URL *</label>
               <input
                 id="res-url"
                 type="url"
                 className="form-input"
                 value={form.url.startsWith('data:') ? '' : form.url}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    url: e.target.value,
-                    fileName: form.fileName || 'external-document',
-                    fileSize: form.fileSize || 'External Link',
-                  })
-                }
+                onChange={(e) => setForm({ ...form, url: e.target.value })}
                 placeholder="https://vistara.edu.in/docs/handbook.pdf"
               />
             </div>
@@ -566,7 +573,7 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
                 <div className="cdash-item-top">
                   <div className="cdash-item-meta">
                     <span>{res.fileName} ({res.fileSize})</span>
-                    <span>Uploaded by {res.uploadedBy} on {res.uploadedAt}</span>
+                    <span>Added by {res.uploadedBy} on {res.uploadedAt}</span>
                   </div>
                   <div className="cdash-actions-row">
                     {res.url && (
@@ -574,22 +581,29 @@ export function ResourcesSection({ resources = [], onAddResource, onDeleteResour
                         href={res.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        download={res.url.startsWith('data:') ? res.fileName : undefined}
                         className="btn btn-outline btn-sm"
                       >
-                        {res.url.startsWith('data:') ? 'Download' : 'Open Document ↗'}
+                        Open Document ↗
                       </a>
                     )}
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      onClick={() => {
-                        onDeleteResource(res);
-                        showToast({
-                          type: 'info',
-                          title: 'Resource removed',
-                          message: `Deleted "${res.title}".`,
-                        });
+                      onClick={async () => {
+                        try {
+                          await onDeleteResource(res);
+                          showToast({
+                            type: 'info',
+                            title: 'Resource removed',
+                            message: `Deleted "${res.title}".`,
+                          });
+                        } catch (err) {
+                          showToast({
+                            type: 'error',
+                            title: 'Unable to remove resource',
+                            message: err?.message || 'Please try again.',
+                          });
+                        }
                       }}
                     >
                       Remove
@@ -653,7 +667,7 @@ export function MeetingsSection({ meetings = [], onSaveMeeting, onDeleteMeeting 
     setShowForm(true);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (form.title.trim().length < 3 || !form.date || !form.location.trim()) {
       showToast({
@@ -663,13 +677,21 @@ export function MeetingsSection({ meetings = [], onSaveMeeting, onDeleteMeeting 
       });
       return;
     }
-    onSaveMeeting(form, editingId);
-    showToast({
-      type: 'success',
-      title: editingId ? 'Meeting record updated' : 'Meeting scheduled',
-      message: `"${form.title.trim()}" saved.`,
-    });
-    resetForm();
+    try {
+      await onSaveMeeting(form, editingId);
+      showToast({
+        type: 'success',
+        title: editingId ? 'Meeting record updated' : 'Meeting scheduled',
+        message: `"${form.title.trim()}" saved.`,
+      });
+      resetForm();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save meeting',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   return (
@@ -863,13 +885,21 @@ export function MeetingsSection({ meetings = [], onSaveMeeting, onDeleteMeeting 
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
-                  onClick={() => {
-                    onDeleteMeeting(mtg);
-                    showToast({
-                      type: 'info',
-                      title: 'Meeting removed',
-                      message: `Removed "${mtg.title}".`,
-                    });
+                  onClick={async () => {
+                    try {
+                      await onDeleteMeeting(mtg);
+                      showToast({
+                        type: 'info',
+                        title: 'Meeting removed',
+                        message: `Removed "${mtg.title}".`,
+                      });
+                    } catch (err) {
+                      showToast({
+                        type: 'error',
+                        title: 'Unable to delete meeting',
+                        message: err?.message || 'Please try again.',
+                      });
+                    }
                   }}
                 >
                   Delete

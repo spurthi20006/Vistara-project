@@ -1,372 +1,440 @@
-import { useState, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import {
-  useAppData,
-  canViewScopedPost,
-  getVisibilityBadgeLabel,
-} from '../context/AppDataContext';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
-import { isTeammateRequestActive, formatLastUpdated } from '../utils/dateFormat';
 import './HackathonTeamMatcher.css';
 
-// Core essential skill pillars for successful hackathon projects
-const ESSENTIAL_HACKATHON_PILLARS = [
-  { id: 'frontend', name: 'Frontend / UI', keywords: ['react', 'vue', 'angular', 'html', 'css', 'ui', 'ux', 'tailwind', 'javascript', 'next'] },
-  { id: 'backend', name: 'Backend / API', keywords: ['node', 'express', 'python', 'fastapi', 'django', 'go', 'golang', 'java', 'spring', 'api', 'graphql'] },
-  { id: 'database', name: 'Database & Cloud', keywords: ['sql', 'postgres', 'postgresql', 'mongodb', 'docker', 'kubernetes', 'aws', 'redis', 'firebase', 'cloud'] },
-  { id: 'design', name: 'UI/UX Design', keywords: ['design', 'figma', 'prototyping', 'usability', 'wireframe', 'css architecture'] },
-  { id: 'specialty', name: 'AI / ML / IoT', keywords: ['python', 'pytorch', 'tensorflow', 'machine learning', 'ai', 'vector', 'esp32', 'iot', 'mqtt', 'hardware', 'pcb', 'robotics'] },
+const TABS = [
+  { id: 'discover', label: 'Discover teams' },
+  { id: 'mine', label: 'My teams' },
+  { id: 'requests', label: 'My requests' },
 ];
 
-export function HackathonTeamMatcher({ onAddMemberToApplication }) {
-  const { students, currentUser, peers } = useAppData();
-  const { showToast } = useToast();
+function formatExpiry(value) {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
 
-  // Team roster starting with current student (if student) or empty
-  const [selectedMembers, setSelectedMembers] = useState(() => {
-    if (currentUser && currentUser.role === 'student') {
-      const match = students.find((s) => s.id === currentUser.id);
-      return match ? [match] : [currentUser];
-    }
-    return [];
-  });
+function isOpenAndCurrent(post) {
+  return post.status === 'OPEN' && Date.parse(post.expiresAt) > Date.now();
+}
 
-  const [searchParams, setSearchParams] = useSearchParams();
-  const activeTrack = searchParams.get('track') || 'All';
-  const setActiveTrack = (tr) => {
-    const next = new URLSearchParams(searchParams);
-    if (tr === 'All') {
-      next.delete('track');
-    } else {
-      next.set('track', tr);
-    }
-    setSearchParams(next, { replace: true });
-  };
-  const [invitedStudentIds, setInvitedStudentIds] = useState([]);
-
-  // Available students who are actively looking for teammates
-  const candidatePool = useMemo(() => {
-    return students.filter(
-      (s) => !selectedMembers.some((m) => m.id === s.id)
-    );
-  }, [students, selectedMembers]);
-
-  // Filter candidates by preferred track if selected
-  const filteredCandidates = useMemo(() => {
-    if (activeTrack === 'All') return candidatePool;
-    return candidatePool.filter(
-      (s) => s.preferredTrack === activeTrack || s.interests?.some((i) => i.toLowerCase().includes(activeTrack.toLowerCase()))
-    );
-  }, [candidatePool, activeTrack]);
-
-  // Aggregate all skills of the currently selected team
-  const teamSkills = useMemo(() => {
-    const set = new Set();
-    selectedMembers.forEach((m) => {
-      if (Array.isArray(m.skills)) {
-        m.skills.forEach((s) => set.add(s.toLowerCase()));
-      }
-    });
-    return set;
-  }, [selectedMembers]);
-
-  // Skill coverage calculation
-  const pillarStatus = useMemo(() => {
-    return ESSENTIAL_HACKATHON_PILLARS.map((pillar) => {
-      const isCovered = pillar.keywords.some((kw) =>
-        Array.from(teamSkills).some((ts) => ts.includes(kw))
-      );
-      return {
-        ...pillar,
-        covered: isCovered,
-      };
-    });
-  }, [teamSkills]);
-
-  const coveredCount = pillarStatus.filter((p) => p.covered).length;
-  const missingPillars = pillarStatus.filter((p) => !p.covered);
-  const readinessPercentage = Math.round((coveredCount / ESSENTIAL_HACKATHON_PILLARS.length) * 100);
-
-  // Add a member to team builder
-  const handleAddMember = (student) => {
-    if (selectedMembers.length >= 4) {
-      showToast({
-        type: 'error',
-        title: 'Team Limit Reached',
-        message: 'Hackathon teams have a maximum size of 4 members.',
-      });
-      return;
-    }
-    setSelectedMembers((prev) => [...prev, student]);
-    if (onAddMemberToApplication) {
-      onAddMemberToApplication(student);
-    }
-    showToast({
-      type: 'success',
-      title: 'Teammate Added',
-      message: `${student.name} was added to your hackathon roster.`,
-    });
-  };
-
-  // Remove a member from team builder
-  const handleRemoveMember = (studentId) => {
-    setSelectedMembers((prev) => prev.filter((m) => m.id !== studentId));
-    showToast({
-      type: 'info',
-      title: 'Member Removed',
-      message: 'Teammate removed from active roster.',
-    });
-  };
-
-  // Send invitation
-  const handleInvite = (student) => {
-    if (invitedStudentIds.includes(student.id)) return;
-    setInvitedStudentIds((prev) => [...prev, student.id]);
-    showToast({
-      type: 'success',
-      title: 'Team Invite Sent!',
-      message: `Invited ${student.name} to join your hackathon team.`,
-    });
-  };
+function TeamCard({
+  post,
+  currentUserId,
+  isOwner = false,
+  onRequestJoin,
+  onClose,
+  onLoadRequests,
+  onReviewRequest,
+  requests,
+  requestsLoading,
+  requestsError,
+  actionId,
+}) {
+  const [message, setMessage] = useState('');
+  const actionable = isOpenAndCurrent(post);
+  const requestPending = post.myJoinRequestStatus === 'PENDING';
+  const alreadyMember = post.myJoinRequestStatus === 'ACCEPTED';
+  const isFull = post.status === 'FULL' || post.availableCapacity <= 0;
 
   return (
-    <div className="card hackathon-team-matcher" aria-labelledby="team-matcher-heading">
-      <div className="team-matcher-header">
-        <div>
-          <span className="tag badge-success">Collaborative Team Builder</span>
-          <h2 id="team-matcher-heading" className="matcher-title">
-            Teammate Finder &amp; Skill Gap Analyzer
-          </h2>
-          <p className="matcher-subtitle">
-            Assemble a balanced team of 2 to 4 members. We analyze your combined skills and pinpoint
-            missing competencies required to build a winning hackathon prototype.
-          </p>
+    <article className="card">
+      <div className="community-card-top">
+        <div className="tag-list">
+          <span className="tag">{post.visibility === 'CONNECTIONS_ONLY' ? 'Connections only' : 'Public'}</span>
+          <span className={`tag ${post.status === 'OPEN' ? 'badge-success' : 'badge-warning'}`}>
+            {post.status}
+          </span>
         </div>
+        <span className="tag">{post.currentMemberCount}/{post.capacity} members</span>
       </div>
-
-      {/* SECTION 1: Active Team Roster & Readiness */}
-      <div className="team-roster-summary">
-        <div className="roster-metrics">
-          <div className="metric-box">
-            <span className="metric-label">Team Members</span>
-            <strong className="metric-value">{selectedMembers.length} / 4</strong>
-            <span className="metric-hint">
-              {selectedMembers.length < 2 ? 'Need at least 2 members' : 'Valid team size'}
-            </span>
-          </div>
-
-          <div className="metric-box">
-            <span className="metric-label">Skill Coverage</span>
-            <strong className="metric-value">{readinessPercentage}%</strong>
-            <div className="progress-bar-track">
-              <div
-                className="progress-bar-fill"
-                style={{
-                  width: `${readinessPercentage}%`,
-                  backgroundColor:
-                    readinessPercentage >= 80 ? 'var(--success-border)' : 'var(--indigo-800)',
-                }}
-              />
+      <h3 className="card-heading">{post.hackathonName}</h3>
+      <p className="card-muted">{post.description}</p>
+      <p className="application-lead">
+        Created by {post.creator?.name || 'Student'}
+        {post.creator?.id === currentUserId ? ' · You' : ''}
+      </p>
+      <div className="tag-list" aria-label="Required skills">
+        {post.requiredSkills.map((skill) => <span className="tag" key={skill}>{skill}</span>)}
+      </div>
+      <p className="card-muted">
+        {post.availableCapacity} places available · Expires {formatExpiry(post.expiresAt)}
+      </p>
+      <div className="selected-cards-grid" aria-label="Team roster">
+        {post.roster.map((member) => (
+          <div className="selected-member-pill" key={member.id}>
+            {member.avatar && (
+              <img src={member.avatar} alt="" width="36" height="36" className="member-mini-avatar" />
+            )}
+            <div className="member-info">
+              <strong>{member.name || 'Student'}</strong>
+              {member.creator && <span className="member-dept">Creator</span>}
             </div>
           </div>
+        ))}
+      </div>
 
-          <div className="metric-box missing-box">
-            <span className="metric-label">Missing Pillars ({missingPillars.length})</span>
-            {missingPillars.length === 0 ? (
-              <span className="all-covered-tag">All Pillars Covered! 🎯</span>
-            ) : (
-              <div className="missing-tags">
-                {missingPillars.map((p) => (
-                  <span key={p.id} className="tag badge-warning">
-                    Need {p.name}
-                  </span>
-                ))}
-              </div>
+      {!isOwner && (
+        <div className="form-field">
+          <label className="form-label" htmlFor={`join-message-${post.id}`}>
+            Message to the creator <span className="field-optional">(Optional)</span>
+          </label>
+          <textarea
+            id={`join-message-${post.id}`}
+            className="form-textarea"
+            rows={2}
+            maxLength={1000}
+            value={message}
+            onChange={(event) => setMessage(event.target.value)}
+            disabled={!actionable || isFull || requestPending || alreadyMember}
+          />
+          <div className="card-actions-row">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!actionable || isFull || requestPending || alreadyMember || actionId === post.id}
+              onClick={() => onRequestJoin(post.id, message)}
+            >
+              {actionId === post.id
+                ? 'Sending…'
+                : alreadyMember
+                ? 'Already a member'
+                : requestPending
+                ? 'Request pending'
+                : isFull
+                ? 'Team full'
+                : post.myJoinRequestStatus === 'REJECTED'
+                ? 'Request again'
+                : 'Request to Join'}
+            </button>
+            {post.myJoinRequestStatus && (
+              <span className={`tag ${post.myJoinRequestStatus === 'ACCEPTED' ? 'badge-success' : 'badge-warning'}`}>
+                Your request: {post.myJoinRequestStatus}
+              </span>
             )}
           </div>
         </div>
+      )}
 
-        {/* Selected Members Cards */}
-        <div className="selected-members-strip">
-          <h3 className="section-label">Your Current Team Roster:</h3>
-          {selectedMembers.length === 0 ? (
-            <p className="empty-roster-msg">
-              No members in your team yet. Add yourself or invite available candidates below!
-            </p>
-          ) : (
-            <div className="selected-cards-grid">
-              {selectedMembers.map((member) => (
-                <div key={member.id} className="selected-member-pill">
-                  <img
-                    src={member.avatar || '/images/avatar-5.webp'}
-                    alt={member.name}
-                    width="44"
-                    height="44"
-                    className="member-mini-avatar"
-                  />
-                  <div className="member-info">
-                    <strong>{member.name}</strong>
-                    <span className="member-dept">{member.department}</span>
-                    <div className="member-skills-row">
-                      {member.skills?.slice(0, 3).map((s) => (
-                        <span key={s} className="tag tag-xs">
-                          {s}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  {member.id !== currentUser?.id && (
-                    <button
-                      type="button"
-                      className="btn-remove-member"
-                      onClick={() => handleRemoveMember(member.id)}
-                      aria-label={`Remove ${member.name} from team`}
-                      title="Remove member"
-                    >
-                      &times;
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* SECTION 2: Competency Breakdown Grid */}
-      <div className="pillar-breakdown-section">
-        <h3 className="section-label">Pillar Breakdown &amp; Missing Skills Check:</h3>
-        <div className="pillars-grid">
-          {pillarStatus.map((p) => (
-            <div
-              key={p.id}
-              className={`pillar-card ${p.covered ? 'is-covered' : 'is-missing'}`}
+      {isOwner && (
+        <div className="card-actions-row">
+          {actionable && (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => onClose(post.id)}
+              disabled={actionId === post.id}
             >
-              <div className="pillar-header">
-                <span className="pillar-indicator" aria-hidden="true">
-                  {p.covered ? '✅' : '⚠️'}
-                </span>
-                <strong>{p.name}</strong>
-              </div>
-              <span className="pillar-status-text">
-                {p.covered ? 'Covered by team' : 'Skill Missing — seek teammate'}
-              </span>
-            </div>
-          ))}
+              Close team post
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => onLoadRequests(post.id)}
+          >
+            {requestsLoading ? 'Loading requests…' : 'Incoming requests'}
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* SECTION 3: Compatible Student Teammates Pool */}
-      <div className="candidates-section">
-        <div className="candidates-filter-row">
-          <div>
-            <h3 className="section-label">Compatible Teammates Available:</h3>
-            <p className="candidates-sub">
-              Filtered peers actively looking for a hackathon squad and possessing complementary skills.
-            </p>
-          </div>
-          <div className="track-filter-btns" role="group" aria-label="Filter candidates by track">
-            {['All', 'Campus Sustainability', 'Accessible EdTech', 'Smart Hardware'].map((tr) => (
-              <button
-                key={tr}
-                type="button"
-                className={`btn btn-sm ${activeTrack === tr ? 'btn-primary' : 'btn-outline'}`}
-                onClick={() => setActiveTrack(tr)}
-              >
-                {tr}
-              </button>
-            ))}
-          </div>
+      {isOwner && requestsError && (
+        <div role="alert" className="card-muted">
+          <p>{requestsError}</p>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => onLoadRequests(post.id)}>
+            Retry
+          </button>
         </div>
+      )}
 
-        {filteredCandidates.length === 0 ? (
-          <p className="card-muted">No additional available students matching this track.</p>
-        ) : (
-          <div className="candidates-grid">
-            {filteredCandidates.map((student) => {
-              // Calculate how many missing pillars this candidate fills
-              const candidateSkills = (student.skills || []).map((s) => s.toLowerCase());
-              const fillsMissing = missingPillars.filter((mp) =>
-                mp.keywords.some((kw) => candidateSkills.some((cs) => cs.includes(kw)))
-              );
-              const isInvited = invitedStudentIds.includes(student.id);
-
-              return (
-                <div key={student.id} className="candidate-card">
-                  <div className="candidate-head">
-                    <img
-                      src={student.avatar || '/images/avatar-5.webp'}
-                      alt={`${student.name} profile portrait`}
-                      width="50"
-                      height="50"
-                      className="candidate-avatar"
-                    />
-                    <div className="candidate-meta">
-                      <Link to={`/students/${student.id}`} className="candidate-name">
-                        {student.name}
-                      </Link>
-                      <span className="candidate-year-dept">
-                        {student.year} · {student.department}
-                      </span>
-                    </div>
-                  </div>
-
-                  {isTeammateRequestActive(student) &&
-                    canViewScopedPost({
-                      visibility: student.teammateVisibility,
-                      targetDepartments: student.teammateDepartments,
-                      ownerId: student.id,
-                      currentUser,
-                      peers,
-                      students,
-                    }) && (
-                    <span className="tag badge-success status-badge">
-                      🟢 Looking for Team · Until {formatLastUpdated(student.teammateDeadline)} ·{' '}
-                      {getVisibilityBadgeLabel(
-                        student.teammateVisibility,
-                        student.teammateDepartments
-                      )}
-                    </span>
-                  )}
-
-                  {fillsMissing.length > 0 && (
-                    <div className="gap-filler-notice">
-                      ✨ Fills gap:{' '}
-                      <strong>{fillsMissing.map((f) => f.name).join(', ')}</strong>
-                    </div>
-                  )}
-
-                  <div className="candidate-skills-list">
-                    {student.skills?.map((skill) => (
-                      <span key={skill} className="tag tag-sm">
-                        {skill}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="candidate-actions">
+      {isOwner && requests && (
+        <section className="detail-section" aria-label={`Requests for ${post.hackathonName}`}>
+          <h4 className="section-label">Join requests</h4>
+          {requests.length === 0 ? (
+            <p className="card-muted">No requests have been submitted.</p>
+          ) : (
+            requests.map((request) => (
+              <div className="card" key={request.id}>
+                <strong>{request.applicant?.name || 'Student'}</strong>
+                <span className="tag">{request.status}</span>
+                {request.joiningMessage && <p className="card-muted">{request.joiningMessage}</p>}
+                {request.status === 'PENDING' && actionable && post.availableCapacity > 0 && (
+                  <div className="card-actions-row">
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => handleAddMember(student)}
-                      disabled={selectedMembers.length >= 4}
+                      disabled={actionId === request.id}
+                      onClick={() => onReviewRequest(request.id, 'ACCEPTED', post.id)}
                     >
-                      + Add to Team
+                      Accept
                     </button>
                     <button
                       type="button"
-                      className={`btn btn-sm ${isInvited ? 'btn-secondary' : 'btn-outline'}`}
-                      onClick={() => handleInvite(student)}
+                      className="btn btn-outline btn-sm"
+                      disabled={actionId === request.id}
+                      onClick={() => onReviewRequest(request.id, 'REJECTED', post.id)}
                     >
-                      {isInvited ? 'Invited ✓' : 'Send Invite'}
+                      Reject
                     </button>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                )}
+                {request.status === 'PENDING' && !actionable && (
+                  <p className="card-muted">This post is no longer accepting request decisions.</p>
+                )}
+              </div>
+            ))
+          )}
+        </section>
+      )}
+    </article>
+  );
+}
+
+export function HackathonTeamMatcher({
+  teamPosts = [],
+  myTeamPosts = [],
+  myJoinRequests = [],
+  page = 0,
+  totalPages = 0,
+  loading = false,
+  error = '',
+  onRetry,
+  onPageChange,
+  onRequestJoin,
+  onClose,
+  onLoadRequests,
+  onReviewRequest,
+}) {
+  const { currentUser } = useAppData();
+  const { showToast } = useToast();
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState('discover');
+  const [requestsByPost, setRequestsByPost] = useState({});
+  const [requestLoadingPostId, setRequestLoadingPostId] = useState('');
+  const [requestErrorByPost, setRequestErrorByPost] = useState({});
+  const [actionId, setActionId] = useState('');
+  const targetPostId = searchParams.get('teamPostId');
+  const showRequestsForTarget = searchParams.get('requests') === '1';
+
+  const loadRequests = useCallback(async (postId) => {
+    setRequestLoadingPostId(postId);
+    setRequestErrorByPost((previous) => ({ ...previous, [postId]: '' }));
+    try {
+      const requests = await onLoadRequests(postId);
+      setRequestsByPost((previous) => ({ ...previous, [postId]: requests }));
+    } catch (loadError) {
+      setRequestErrorByPost((previous) => ({
+        ...previous,
+        [postId]: loadError?.message || 'Unable to load join requests.',
+      }));
+    } finally {
+      setRequestLoadingPostId('');
+    }
+  }, [onLoadRequests]);
+
+  useEffect(() => {
+    if (!showRequestsForTarget || !targetPostId || !myTeamPosts.some((post) => post.id === targetPostId)) {
+      return;
+    }
+    setActiveTab('mine');
+    void loadRequests(targetPostId);
+  }, [loadRequests, myTeamPosts, showRequestsForTarget, targetPostId]);
+
+  useEffect(() => {
+    if (
+      !showRequestsForTarget
+      && targetPostId
+      && myJoinRequests.some((request) => request.teamPostId === targetPostId)
+    ) {
+      setActiveTab('requests');
+    }
+  }, [myJoinRequests, showRequestsForTarget, targetPostId]);
+
+  const handleRequestJoin = async (postId, message) => {
+    setActionId(postId);
+    try {
+      await onRequestJoin(postId, message);
+      showToast({
+        type: 'success',
+        title: 'Join request sent',
+        message: 'The team creator has been notified.',
+      });
+    } catch (requestError) {
+      showToast({
+        type: 'error',
+        title: 'Request was not sent',
+        message: requestError?.message || 'Unable to send the join request.',
+      });
+    } finally {
+      setActionId('');
+    }
+  };
+
+  const handleClose = async (postId) => {
+    if (!window.confirm('Close this team post? Pending requests will be rejected and the post history will remain.')) {
+      return;
+    }
+    setActionId(postId);
+    try {
+      await onClose(postId);
+      setRequestsByPost((previous) => {
+        const next = { ...previous };
+        delete next[postId];
+        return next;
+      });
+      showToast({ type: 'success', title: 'Team post closed', message: 'The post history has been preserved.' });
+    } catch (closeError) {
+      showToast({
+        type: 'error',
+        title: 'Team post was not closed',
+        message: closeError?.message || 'Unable to close this post.',
+      });
+    } finally {
+      setActionId('');
+    }
+  };
+
+  const handleReview = async (requestId, status, postId) => {
+    setActionId(requestId);
+    try {
+      await onReviewRequest(requestId, status);
+      await loadRequests(postId);
+      showToast({
+        type: 'success',
+        title: status === 'ACCEPTED' ? 'Request accepted' : 'Request rejected',
+        message: status === 'ACCEPTED' ? 'The accepted Student is now on the team roster.' : 'The applicant has been notified.',
+      });
+    } catch (reviewError) {
+      showToast({
+        type: 'error',
+        title: 'Request was not updated',
+        message: reviewError?.message || 'Unable to update this join request.',
+      });
+    } finally {
+      setActionId('');
+    }
+  };
+
+  const renderTeamCard = (post, isOwner) => (
+    <TeamCard
+      key={post.id}
+      post={post}
+      currentUserId={currentUser?.id}
+      isOwner={isOwner}
+      onRequestJoin={handleRequestJoin}
+      onClose={handleClose}
+      onLoadRequests={loadRequests}
+      onReviewRequest={handleReview}
+      requests={requestsByPost[post.id]}
+      requestsLoading={requestLoadingPostId === post.id}
+      requestsError={requestErrorByPost[post.id]}
+      actionId={actionId}
+    />
+  );
+
+  return (
+    <section className="card hackathon-team-matcher" aria-labelledby="team-matcher-heading">
+      <div>
+        <span className="tag badge-success">Student Team Matcher</span>
+        <h2 id="team-matcher-heading" className="matcher-title">Find your hackathon team</h2>
+        <p className="matcher-subtitle">
+          Discover teams, request to join, and manage requests for teams you created.
+        </p>
       </div>
-    </div>
+
+      <div className="visibility-options-row" role="tablist" aria-label="Team matching sections">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={`btn btn-sm ${activeTab === tab.id ? 'btn-primary' : 'btn-outline'}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'discover' && (
+        <div className="applications-section">
+          {loading ? (
+            <div className="card" role="status">Loading team posts…</div>
+          ) : error ? (
+            <div className="card" role="alert">
+              <p>{error}</p>
+              <button type="button" className="btn btn-outline btn-sm" onClick={onRetry}>Try Again</button>
+            </div>
+          ) : teamPosts.length === 0 ? (
+            <div className="card">
+              <p className="card-muted">No open team posts match your search yet.</p>
+            </div>
+          ) : (
+            <div className="card-grid">
+              {teamPosts.map((post) => renderTeamCard(
+                post,
+                post.creator?.id === currentUser?.id
+              ))}
+            </div>
+          )}
+          {!loading && !error && totalPages > 1 && (
+            <div className="card-actions-row" aria-label="Team post pages">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={page <= 0}
+                onClick={() => onPageChange(page - 1)}
+              >
+                Previous
+              </button>
+              <span>Page {page + 1} of {totalPages}</span>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={page + 1 >= totalPages}
+                onClick={() => onPageChange(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'mine' && (
+        myTeamPosts.length === 0 ? (
+          <div className="card"><p className="card-muted">You have not created a team post yet.</p></div>
+        ) : (
+          <div className="card-grid">{myTeamPosts.map((post) => renderTeamCard(post, true))}</div>
+        )
+      )}
+
+      {activeTab === 'requests' && (
+        myJoinRequests.length === 0 ? (
+          <div className="card"><p className="card-muted">You have not requested to join a team yet.</p></div>
+        ) : (
+          <div className="card-grid">
+            {myJoinRequests.map((request) => (
+              <article className="card" key={request.id}>
+                <div className="community-card-top">
+                  <h3 className="card-heading">{request.hackathonName}</h3>
+                  <span className={`tag ${request.status === 'ACCEPTED' ? 'badge-success' : 'badge-warning'}`}>
+                    {request.status}
+                  </span>
+                </div>
+                <p className="card-muted">Team status: {request.teamStatus}</p>
+                {request.joiningMessage && <p className="card-muted">{request.joiningMessage}</p>}
+                {request.status === 'PENDING' && request.teamStatus !== 'OPEN' && (
+                  <p className="card-muted">The post is no longer accepting request decisions.</p>
+                )}
+                {targetPostId === request.teamPostId && <span className="tag">Opened from notification</span>}
+              </article>
+            ))}
+          </div>
+        )
+      )}
+    </section>
   );
 }

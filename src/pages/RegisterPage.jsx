@@ -1,27 +1,46 @@
-import { useState, useRef, useMemo } from 'react';
+import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { PasswordField } from '../components/PasswordField';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import { getStoredUtmParams } from '../utils/utm';
-import { CAMPUS_BRANCHES, TOTAL_CAMPUS_BRANCHES } from '../data/mockData';
+import { apiClient } from '../services/apiClient';
 import './AuthPages.css';
 
+const STUDENT_YEAR_OPTIONS = [
+  '1st Year B.E',
+  '2nd Year B.E',
+  '3rd Year B.E',
+  '4th Year B.E',
+  'M.Tech',
+  'Ph.D.',
+];
+
 export function RegisterPage() {
-  const { registerUser } = useAppData();
+  const { registerMember, authSession, currentUser, logout } = useAppData();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const utmParams = useMemo(() => getStoredUtmParams(), []);
   const hasUtm = Boolean(utmParams.utm_source || utmParams.utm_medium || utmParams.utm_campaign);
 
+  const pendingAuthEmail =
+    !currentUser && authSession?.user?.email
+      ? String(authSession.user.email).trim().toLowerCase()
+      : '';
+
+  const [branches, setBranches] = useState([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [branchesError, setBranchesError] = useState('');
+
   const [formData, setFormData] = useState({
-    name: '',
-    email: '',
+    fullName: '',
+    email: pendingAuthEmail || '',
     role: 'student',
-    department: 'Computer Science & Engineering',
+    branchCode: '',
     graduationYear: '2027',
+    academicYear: STUDENT_YEAR_OPTIONS[2],
     company: '',
     jobRole: '',
     usn: '',
@@ -31,37 +50,131 @@ export function RegisterPage() {
     confirmPassword: '',
   });
   const [errors, setErrors] = useState({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const refs = {
-    name: useRef(null),
+    fullName: useRef(null),
     email: useRef(null),
     graduationYear: useRef(null),
+    branchCode: useRef(null),
+    academicYear: useRef(null),
+    company: useRef(null),
+    jobRole: useRef(null),
+    usn: useRef(null),
+    linkedinUrl: useRef(null),
     password: useRef(null),
     confirmPassword: useRef(null),
   };
 
+  useEffect(() => {
+    if (pendingAuthEmail && !formData.email) {
+      setFormData((prev) => ({ ...prev, email: pendingAuthEmail }));
+    }
+  }, [pendingAuthEmail, formData.email]);
+
+  const loadBranches = useCallback(async () => {
+    setBranchesLoading(true);
+    setBranchesError('');
+    try {
+      const response = await apiClient.get('/meta/branches', {
+        auth: false,
+        skipUnauthorizedHandler: true,
+      });
+      const list = Array.isArray(response)
+        ? [...response].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+        : [];
+      if (list.length === 0) {
+        throw new Error('No campus branches returned by the server.');
+      }
+      setBranches(list);
+      setFormData((prev) => {
+        const hasMatch = list.some((b) => b.code === prev.branchCode);
+        return hasMatch ? prev : { ...prev, branchCode: list[0].code };
+      });
+    } catch (err) {
+      setBranches([]);
+      setBranchesError(
+        err?.message || 'Unable to load campus branches from the backend.'
+      );
+    } finally {
+      setBranchesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBranches();
+  }, [loadBranches]);
+
+  const normalizedFormEmail = formData.email.trim().toLowerCase();
+  const isResumingPendingSupabaseSession = Boolean(
+    pendingAuthEmail && normalizedFormEmail === pendingAuthEmail
+  );
+
   const validate = () => {
     const nextErrors = {};
-    if (formData.name.trim().length < 2) {
-      nextErrors.name = 'Enter your full name (at least 2 characters).';
+    const trimmedName = formData.fullName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 150) {
+      nextErrors.fullName = 'Enter your full name (2 to 150 characters).';
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
       nextErrors.email = 'Enter a valid university or alumni email address.';
     }
-    if (!/^\d{4}$/.test(formData.graduationYear.trim())) {
-      nextErrors.graduationYear = 'Enter a 4-digit graduation year (e.g. 2027).';
+    if (!formData.branchCode) {
+      nextErrors.branchCode = 'Select your branch / department.';
     }
-    if (formData.password.length < 8) {
-      nextErrors.password = 'Choose a password with at least 8 characters.';
+
+    const gradYearNum = Number(formData.graduationYear.trim());
+    const minGradYear = formData.role === 'alumni' ? 1970 : 2000;
+    if (
+      !/^\d{4}$/.test(formData.graduationYear.trim()) ||
+      gradYearNum < minGradYear ||
+      gradYearNum > 2100
+    ) {
+      nextErrors.graduationYear = `Enter a valid graduation year (${minGradYear}-2100).`;
     }
-    if (formData.confirmPassword !== formData.password) {
-      nextErrors.confirmPassword = 'Passwords do not match.';
+
+    if (formData.role === 'student' && !formData.academicYear.trim()) {
+      nextErrors.academicYear = 'Select your current academic year.';
     }
+
+    if (formData.role === 'alumni') {
+      if (!formData.company.trim()) {
+        nextErrors.company = 'Enter your current company.';
+      }
+      if (!formData.jobRole.trim()) {
+        nextErrors.jobRole = 'Enter your current job designation.';
+      }
+      if (formData.linkedinUrl.trim() && !/^https?:\/\/.+/i.test(formData.linkedinUrl.trim())) {
+        nextErrors.linkedinUrl = 'LinkedIn URL must start with http:// or https://.';
+      }
+    }
+
+    if (formData.usn.trim() && !/^[A-Za-z0-9]{5,20}$/.test(formData.usn.trim())) {
+      nextErrors.usn = 'USN must be 5 to 20 letters or digits (no spaces or symbols).';
+    }
+
+    if (!isResumingPendingSupabaseSession) {
+      if (formData.password.length < 8) {
+        nextErrors.password = 'Choose a password with at least 8 characters.';
+      }
+      if (formData.confirmPassword !== formData.password) {
+        nextErrors.confirmPassword = 'Passwords do not match.';
+      }
+    }
+
     return nextErrors;
   };
 
-  const handleSubmit = (event) => {
+  const handleResetPendingSession = async () => {
+    await logout();
+    setFormData((prev) => ({ ...prev, password: '', confirmPassword: '' }));
+    setErrors({});
+  };
+
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    if (isSubmitting) return;
+
     const validationErrors = validate();
     setErrors(validationErrors);
 
@@ -80,34 +193,51 @@ export function RegisterPage() {
     }
 
     const latestUtm = getStoredUtmParams();
-    const registrationRequestPayload = {
-      name: formData.name.trim(),
-      email: formData.email.trim(),
-      role: formData.role,
-      department: formData.department,
-      graduationYear: formData.graduationYear.trim(),
-      ...(formData.role === 'alumni'
-        ? {
-            company: formData.company.trim(),
-            jobRole: formData.jobRole.trim(),
-            usn: formData.usn.trim(),
-            linkedinUrl: formData.linkedinUrl.trim(),
-            verificationNote: formData.verificationNote.trim(),
-          }
-        : {}),
-      utm: latestUtm,
-    };
+    setIsSubmitting(true);
+    try {
+      const created = await registerMember({
+        fullName: formData.fullName.trim(),
+        email: formData.email.trim(),
+        role: formData.role,
+        branchCode: formData.branchCode,
+        graduationYear: formData.graduationYear.trim(),
+        academicYear: formData.academicYear,
+        usn: formData.usn.trim(),
+        company: formData.company.trim(),
+        jobRole: formData.jobRole.trim(),
+        linkedinUrl: formData.linkedinUrl.trim(),
+        verificationNote: formData.verificationNote.trim(),
+        password: formData.password,
+        utm: latestUtm,
+      });
 
-    const created = registerUser(registrationRequestPayload);
-    showToast({
-      type: 'success',
-      title: 'Registration successful',
-      message:
-        created.role === 'alumni'
-          ? `Account created for ${registrationRequestPayload.name}. Alumni verification is pending administrator review.`
-          : `Account created for ${registrationRequestPayload.name}.`,
-    });
-    navigate(created.role === 'community' ? '/profile' : '/');
+      showToast({
+        type: 'success',
+        title: 'Registration successful',
+        message:
+          created.role === 'alumni'
+            ? `Account created for ${created.name}. Alumni verification is pending administrator review.`
+            : `Account created for ${created.name}.`,
+      });
+      navigate('/');
+    } catch (err) {
+      const nextServerErrors = {};
+      if (err?.fieldErrors && typeof err.fieldErrors === 'object') {
+        Object.entries(err.fieldErrors).forEach(([k, msg]) => {
+          nextServerErrors[k] = msg;
+        });
+      }
+      nextServerErrors.account =
+        err?.message || 'Unable to complete registration. Check your details and try again.';
+      setErrors(nextServerErrors);
+      showToast({
+        type: 'error',
+        title: 'Registration failed',
+        message: nextServerErrors.account,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const errorEntries = Object.entries(errors);
@@ -116,15 +246,15 @@ export function RegisterPage() {
     <section className="page-section">
       <PageMeta
         title="Register"
-        description="Create your Vistara student, alumni, or community account to join campus clubs and publish builds."
+        description="Create your Vistara student or alumni account to join campus clubs and publish builds."
       />
       <div className="container auth-container">
         <div className="card auth-card">
           <div className="page-header">
             <h1 className="page-title">Join Vistara</h1>
             <p className="page-subtitle">
-              Set up your campus profile to connect with alumni mentors, student clubs, and
-              hackathon teammates.
+              Create your Student or Alumni profile to connect with mentors, campus communities,
+              and hackathon teammates.
             </p>
           </div>
 
@@ -138,6 +268,24 @@ export function RegisterPage() {
               ]
                 .filter(Boolean)
                 .join(' · ')}
+            </div>
+          )}
+
+          {pendingAuthEmail && (
+            <div className="utm-notice" role="status" style={{ marginBottom: '1rem' }}>
+              <div>
+                <strong>Authentication active for {pendingAuthEmail}.</strong> Submit your Vistara
+                profile details below to finish registration.
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginTop: '0.5rem' }}
+                onClick={handleResetPendingSession}
+                disabled={isSubmitting}
+              >
+                Use a different email (Sign out)
+              </button>
             </div>
           )}
 
@@ -155,34 +303,30 @@ export function RegisterPage() {
 
             <div className="form-field">
               <label htmlFor="reg-name" className="form-label">
-                {formData.role === 'community' ? 'Community Name' : 'Full Name'}
+                Full Name
               </label>
               <input
-                ref={refs.name}
+                ref={refs.fullName}
                 id="reg-name"
                 type="text"
                 autoComplete="name"
-                className={`form-input ${errors.name ? 'input-invalid' : ''}`}
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                aria-invalid={Boolean(errors.name)}
-                aria-describedby={errors.name ? 'reg-name-err' : undefined}
-                placeholder={
-                  formData.role === 'community' ? 'Systems & Cloud Guild' : 'Anika Deshmukh'
-                }
+                className={`form-input ${errors.fullName ? 'input-invalid' : ''}`}
+                value={formData.fullName}
+                onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+                aria-invalid={Boolean(errors.fullName)}
+                aria-describedby={errors.fullName ? 'reg-name-err' : undefined}
+                placeholder="Anika Deshmukh"
               />
-              {errors.name && (
+              {errors.fullName && (
                 <span id="reg-name-err" className="field-error">
-                  {errors.name}
+                  {errors.fullName}
                 </span>
               )}
             </div>
 
             <div className="form-field">
               <label htmlFor="reg-email" className="form-label">
-                {formData.role === 'community'
-                  ? 'Community Email'
-                  : 'University or Alumni Email'}
+                University or Alumni Email
               </label>
               <input
                 ref={refs.email}
@@ -216,13 +360,12 @@ export function RegisterPage() {
                 >
                   <option value="student">Current Student</option>
                   <option value="alumni">Alumni Mentor</option>
-                  <option value="community">Campus Community</option>
                 </select>
               </div>
 
               <div className="form-field">
                 <label htmlFor="reg-grad-year" className="form-label">
-                  {formData.role === 'community' ? 'Founded Year' : 'Graduation Year'}
+                  Graduation Year
                 </label>
                 <input
                   ref={refs.graduationYear}
@@ -234,7 +377,7 @@ export function RegisterPage() {
                   onChange={(e) => setFormData({ ...formData, graduationYear: e.target.value })}
                   aria-invalid={Boolean(errors.graduationYear)}
                   aria-describedby={errors.graduationYear ? 'reg-year-err' : undefined}
-                  placeholder="2027"
+                  placeholder={formData.role === 'alumni' ? '2020' : '2027'}
                 />
                 {errors.graduationYear && (
                   <span id="reg-year-err" className="field-error">
@@ -246,21 +389,95 @@ export function RegisterPage() {
 
             <div className="form-field">
               <label htmlFor="reg-dept" className="form-label">
-                Branch / Department ({TOTAL_CAMPUS_BRANCHES} Branches Available)
+                Branch / Department
+                {!branchesLoading && branches.length > 0
+                  ? ` (${branches.length} Branches Available)`
+                  : ''}
               </label>
               <select
+                ref={refs.branchCode}
                 id="reg-dept"
-                className="form-select"
-                value={formData.department}
-                onChange={(e) => setFormData({ ...formData, department: e.target.value })}
+                className={`form-select ${errors.branchCode ? 'input-invalid' : ''}`}
+                value={formData.branchCode}
+                disabled={branchesLoading || branches.length === 0}
+                onChange={(e) => setFormData({ ...formData, branchCode: e.target.value })}
+                aria-invalid={Boolean(errors.branchCode)}
+                aria-describedby={errors.branchCode ? 'reg-dept-err' : undefined}
               >
-                {CAMPUS_BRANCHES.map((branch) => (
-                  <option key={branch.code} value={branch.name}>
-                    {branch.label}
-                  </option>
-                ))}
+                {branchesLoading ? (
+                  <option value="">Loading branches...</option>
+                ) : branches.length === 0 ? (
+                  <option value="">Branches unavailable</option>
+                ) : (
+                  branches.map((branch) => (
+                    <option key={branch.code} value={branch.code}>
+                      {branch.label}
+                    </option>
+                  ))
+                )}
               </select>
+              {errors.branchCode && (
+                <span id="reg-dept-err" className="field-error">
+                  {errors.branchCode}
+                </span>
+              )}
+              {branchesError && (
+                <div className="field-error" style={{ marginTop: '0.35rem' }}>
+                  {branchesError}{' '}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ marginLeft: '0.5rem' }}
+                    onClick={loadBranches}
+                    disabled={branchesLoading}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
             </div>
+
+            {formData.role === 'student' && (
+              <div className="two-col-grid">
+                <div className="form-field">
+                  <label htmlFor="reg-academic-year" className="form-label">
+                    Academic Year
+                  </label>
+                  <select
+                    ref={refs.academicYear}
+                    id="reg-academic-year"
+                    className={`form-select ${errors.academicYear ? 'input-invalid' : ''}`}
+                    value={formData.academicYear}
+                    onChange={(e) => setFormData({ ...formData, academicYear: e.target.value })}
+                  >
+                    {STUDENT_YEAR_OPTIONS.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                  {errors.academicYear && (
+                    <span className="field-error">{errors.academicYear}</span>
+                  )}
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="reg-student-usn" className="form-label">
+                    University Seat Number (Optional)
+                  </label>
+                  <input
+                    ref={refs.usn}
+                    id="reg-student-usn"
+                    type="text"
+                    className={`form-input ${errors.usn ? 'input-invalid' : ''}`}
+                    value={formData.usn}
+                    onChange={(e) => setFormData({ ...formData, usn: e.target.value })}
+                    placeholder="e.g., 1IP22CS042"
+                  />
+                  {errors.usn && <span className="field-error">{errors.usn}</span>}
+                </div>
+              </div>
+            )}
 
             {formData.role === 'alumni' && (
               <>
@@ -270,26 +487,30 @@ export function RegisterPage() {
                       Current Company
                     </label>
                     <input
+                      ref={refs.company}
                       id="reg-alumni-company"
                       type="text"
-                      className="form-input"
+                      className={`form-input ${errors.company ? 'input-invalid' : ''}`}
                       value={formData.company}
                       onChange={(e) => setFormData({ ...formData, company: e.target.value })}
                       placeholder="e.g., Razorpay"
                     />
+                    {errors.company && <span className="field-error">{errors.company}</span>}
                   </div>
                   <div className="form-field">
                     <label htmlFor="reg-alumni-designation" className="form-label">
                       Job Designation
                     </label>
                     <input
+                      ref={refs.jobRole}
                       id="reg-alumni-designation"
                       type="text"
-                      className="form-input"
+                      className={`form-input ${errors.jobRole ? 'input-invalid' : ''}`}
                       value={formData.jobRole}
                       onChange={(e) => setFormData({ ...formData, jobRole: e.target.value })}
                       placeholder="e.g., Senior Backend Engineer"
                     />
+                    {errors.jobRole && <span className="field-error">{errors.jobRole}</span>}
                   </div>
                 </div>
 
@@ -299,26 +520,32 @@ export function RegisterPage() {
                       University Seat Number (Optional)
                     </label>
                     <input
+                      ref={refs.usn}
                       id="reg-alumni-usn"
                       type="text"
-                      className="form-input"
+                      className={`form-input ${errors.usn ? 'input-invalid' : ''}`}
                       value={formData.usn}
                       onChange={(e) => setFormData({ ...formData, usn: e.target.value })}
                       placeholder="e.g., 1IP16CS014"
                     />
+                    {errors.usn && <span className="field-error">{errors.usn}</span>}
                   </div>
                   <div className="form-field">
                     <label htmlFor="reg-alumni-linkedin" className="form-label">
                       LinkedIn Profile (Optional)
                     </label>
                     <input
+                      ref={refs.linkedinUrl}
                       id="reg-alumni-linkedin"
                       type="url"
-                      className="form-input"
+                      className={`form-input ${errors.linkedinUrl ? 'input-invalid' : ''}`}
                       value={formData.linkedinUrl}
                       onChange={(e) => setFormData({ ...formData, linkedinUrl: e.target.value })}
                       placeholder="https://www.linkedin.com/in/..."
                     />
+                    {errors.linkedinUrl && (
+                      <span className="field-error">{errors.linkedinUrl}</span>
+                    )}
                   </div>
                 </div>
 
@@ -343,32 +570,44 @@ export function RegisterPage() {
               </>
             )}
 
-            <PasswordField
-              ref={refs.password}
-              id="reg-password"
-              name="password"
-              label="Password"
-              value={formData.password}
-              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-              error={errors.password}
-              autoComplete="new-password"
-              placeholder="Minimum 8 characters"
-            />
+            {!isResumingPendingSupabaseSession && (
+              <>
+                <PasswordField
+                  ref={refs.password}
+                  id="reg-password"
+                  name="password"
+                  label="Password"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  error={errors.password}
+                  autoComplete="new-password"
+                  placeholder="Minimum 8 characters"
+                />
 
-            <PasswordField
-              ref={refs.confirmPassword}
-              id="reg-confirm-password"
-              name="confirmPassword"
-              label="Confirm Password"
-              value={formData.confirmPassword}
-              onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-              error={errors.confirmPassword}
-              autoComplete="new-password"
-              placeholder="Re-enter your password"
-            />
+                <PasswordField
+                  ref={refs.confirmPassword}
+                  id="reg-confirm-password"
+                  name="confirmPassword"
+                  label="Confirm Password"
+                  value={formData.confirmPassword}
+                  onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
+                  error={errors.confirmPassword}
+                  autoComplete="new-password"
+                  placeholder="Re-enter your password"
+                />
+              </>
+            )}
 
-            <button type="submit" className="btn btn-primary">
-              Create Account
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isSubmitting || branchesLoading || branches.length === 0}
+            >
+              {isSubmitting
+                ? 'Creating Account...'
+                : isResumingPendingSupabaseSession
+                ? 'Complete Registration'
+                : 'Create Account'}
             </button>
           </form>
 

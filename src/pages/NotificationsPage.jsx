@@ -1,9 +1,13 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { useAppData } from '../context/AppDataContext';
+import { useNotifications } from '../context/NotificationContext';
 import { useToast } from '../hooks/useToast';
-import { NOTIFICATION_TYPE_META } from '../utils/notifications';
+import {
+  getNotificationTypeMeta,
+  resolveNotificationTargetUrl,
+} from '../utils/notifications';
 import './NotificationsPage.css';
 
 const FILTER_TABS = [
@@ -16,21 +20,30 @@ const FILTER_TABS = [
 ];
 
 export function NotificationsPage() {
+  const { currentUser } = useAppData();
   const {
-    currentUser,
     notifications,
-    unreadNotificationsCount,
+    unreadCount,
+    page,
+    totalElements,
+    totalPages,
+    loading,
+    error,
+    loadNotifications,
     markNotificationAsRead,
-    toggleNotificationRead,
     markAllNotificationsAsRead,
     deleteNotification,
-  } = useAppData();
+  } = useNotifications();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const [activeFilter, setActiveFilter] = useState('all');
 
   const isCommunity = currentUser?.role === 'community';
+
+  useEffect(() => {
+    void loadNotifications(0);
+  }, [loadNotifications]);
 
   const tabs = useMemo(() => {
     if (isCommunity) {
@@ -52,8 +65,7 @@ export function NotificationsPage() {
       return notifications.filter((item) => !item.read);
     }
     return notifications.filter((item) => {
-      const meta = NOTIFICATION_TYPE_META[item.type];
-      if (!meta) return false;
+      const meta = getNotificationTypeMeta(item.type);
       if (!isCommunity && activeFilter === 'events') {
         return (
           meta.filterGroup === 'events' ||
@@ -65,20 +77,57 @@ export function NotificationsPage() {
     });
   }, [notifications, activeFilter, isCommunity]);
 
-  const handleOpenNotification = (item) => {
-    if (!item.read) {
-      markNotificationAsRead(item.id);
+  const handleMarkRead = async (id) => {
+    try {
+      await markNotificationAsRead(id);
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not update notification',
+        message: error.message,
+      });
     }
-    navigate(item.targetUrl || '/');
   };
 
-  const handleMarkAll = () => {
-    markAllNotificationsAsRead();
-    showToast({
-      type: 'success',
-      title: 'All caught up',
-      message: 'All notifications have been marked as read.',
-    });
+  const handleOpenNotification = async (item) => {
+    const target = resolveNotificationTargetUrl(item.targetUrl, currentUser);
+    if (!item.read) await handleMarkRead(item.id);
+    navigate(target);
+  };
+
+  const handleMarkAll = async () => {
+    try {
+      const result = await markAllNotificationsAsRead();
+      if (result.updatedCount > 0) {
+        showToast({
+          type: 'success',
+          title: 'All caught up',
+          message: 'All notifications have been marked as read.',
+        });
+      }
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not update notifications',
+        message: error.message,
+      });
+    }
+  };
+
+  const handleDelete = async (id) => {
+    try {
+      await deleteNotification(id);
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not delete notification',
+        message: error.message,
+      });
+    }
+  };
+
+  const handlePageChange = (nextPage) => {
+    void loadNotifications(nextPage);
   };
 
   const handleBack = () => {
@@ -93,7 +142,7 @@ export function NotificationsPage() {
     <section className="page-section">
       <PageMeta
         title="Notifications"
-        description="View your Vistara connection requests, messages, project activity, hackathons, announcements, and opportunities."
+        description="View your Vistara connection updates, project activity, community decisions, and official announcements."
       />
       <div className="container notifications-page-container">
         <div className="notifications-page-header">
@@ -101,16 +150,16 @@ export function NotificationsPage() {
             <h1 className="page-title">Notifications</h1>
             <p className="page-subtitle">
               {currentUser?.role === 'alumni'
-                ? 'Connection requests, direct messages, student project mentions, and post engagement.'
+                ? 'Connection updates, project activity, and campus announcements.'
                 : isCommunity
-                ? 'Member join requests, community event registrations, discussions, tasks, and updates.'
-                : 'Connection requests, messages, project interactions, hackathons, announcements, and internship opportunities.'}
+                ? 'Membership requests, community updates, and campus announcements.'
+                : 'Connection updates, project activity, community decisions, and official announcements.'}
             </p>
           </div>
           <div className="notifications-header-actions">
-            {unreadNotificationsCount > 0 && (
+            {unreadCount > 0 && (
               <span className="tag notifications-unread-pill">
-                {unreadNotificationsCount} Unread
+                {unreadCount} Unread
               </span>
             )}
             <button
@@ -123,7 +172,7 @@ export function NotificationsPage() {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={unreadNotificationsCount === 0}
+              disabled={unreadCount === 0 || loading}
               onClick={handleMarkAll}
             >
               Mark all as read
@@ -135,9 +184,9 @@ export function NotificationsPage() {
           {tabs.map((tab) => {
             const label =
               tab.key === 'unread'
-                ? `Unread (${unreadNotificationsCount})`
+                ? `Unread (${unreadCount})`
                 : tab.key === 'all'
-                ? `All (${notifications.length})`
+                ? `All (${totalElements})`
                 : tab.label;
             return (
               <button
@@ -156,7 +205,28 @@ export function NotificationsPage() {
           })}
         </div>
 
-        {visibleNotifications.length === 0 ? (
+        {error && (
+          <div className="card notifications-empty-card" role="alert">
+            <h2>Notifications could not be loaded</h2>
+            <p className="card-muted">{error}</p>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => handlePageChange(page)}
+              disabled={loading}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {loading && (
+          <div className="card notifications-empty-card" role="status">
+            <p>Loading notifications…</p>
+          </div>
+        )}
+
+        {!loading && !error && visibleNotifications.length === 0 ? (
           <div className="card notifications-empty-card">
             <span className="notifications-empty-emoji" aria-hidden="true">
               🔔
@@ -168,7 +238,7 @@ export function NotificationsPage() {
             </h2>
             <p className="card-muted">
               {notifications.length === 0
-                ? 'When someone sends a connection request, messages you, interacts with your project, or posts an opportunity, it will appear here.'
+                ? 'Backend notifications about connections, projects, communities, and announcements will appear here.'
                 : 'Try switching back to All to inspect your earlier campus activity.'}
             </p>
             {notifications.length > 0 && (
@@ -181,13 +251,10 @@ export function NotificationsPage() {
               </button>
             )}
           </div>
-        ) : (
+        ) : !loading && !error ? (
           <div className="notifications-list" role="list">
             {visibleNotifications.map((item) => {
-              const meta = NOTIFICATION_TYPE_META[item.type] || {
-                label: 'Notification',
-                icon: '🔔',
-              };
+              const meta = getNotificationTypeMeta(item.type);
               return (
                 <article
                   key={item.id}
@@ -202,46 +269,38 @@ export function NotificationsPage() {
                     onClick={() => handleOpenNotification(item)}
                   >
                     <div className="notification-row-avatar-col" aria-hidden="true">
-                      {item.actorAvatar ? (
-                        <img
-                          src={item.actorAvatar}
-                          alt=""
-                          width="44"
-                          height="44"
-                          className="notification-row-avatar"
-                        />
-                      ) : (
-                        <span className="notification-row-icon">{meta.icon}</span>
-                      )}
+                      <span className="notification-row-icon">{meta.icon}</span>
                       {!item.read && <span className="notification-row-unread-dot" />}
                     </div>
 
                     <div className="notification-row-content">
                       <div className="notification-row-top">
                         <span className="tag tag-sm">{meta.label}</span>
-                        <time className="notification-row-time">{item.timestamp}</time>
+                        <time className="notification-row-time" dateTime={item.createdAt}>
+                          {Number.isNaN(Date.parse(item.createdAt))
+                            ? item.createdAt
+                            : new Date(item.createdAt).toLocaleString()}
+                        </time>
                       </div>
                       <h2 className="notification-row-title">{item.title}</h2>
                       <p className="notification-row-desc">{item.description}</p>
-                      <p className="notification-row-actor">
-                        <strong>{item.actorName}</strong>
-                        {item.actorRole ? ` · ${item.actorRole}` : ''}
-                      </p>
                     </div>
                   </button>
 
                   <div className="notification-row-actions">
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={() => toggleNotificationRead(item.id)}
-                    >
-                      {item.read ? 'Mark Unread' : 'Mark as Read'}
-                    </button>
+                    {!item.read && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => handleMarkRead(item.id)}
+                      >
+                        Mark as Read
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-outline btn-sm notification-row-delete-btn"
-                      onClick={() => deleteNotification(item.id)}
+                      onClick={() => handleDelete(item.id)}
                     >
                       Delete
                     </button>
@@ -249,6 +308,27 @@ export function NotificationsPage() {
                 </article>
               );
             })}
+          </div>
+        ) : null}
+        {!loading && !error && totalPages > 1 && (
+          <div className="notifications-pagination" aria-label="Notification pages">
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={page <= 0}
+              onClick={() => handlePageChange(page - 1)}
+            >
+              Previous
+            </button>
+            <span>Page {page + 1} of {totalPages}</span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={page + 1 >= totalPages}
+              onClick={() => handlePageChange(page + 1)}
+            >
+              Next
+            </button>
           </div>
         )}
       </div>

@@ -2,10 +2,13 @@ import { Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { TypewriterText } from '../components/TypewriterText';
 import { CampusFeed } from '../components/CampusFeed';
+import { useAppData } from '../context/AppDataContext';
 import { UNIVERSITY_CONTACT } from '../data/mockData';
 import './HomePage.css';
 
 export function HomePage() {
+  const { currentUser } = useAppData();
+
   return (
     <div>
       <PageMeta
@@ -60,9 +63,11 @@ export function HomePage() {
             <Link to="/questions" className="btn btn-primary">
               Ask in Q&amp;A Forum
             </Link>
-            <Link to="/hackathons" className="btn btn-outline">
-              Explore Hackathons
-            </Link>
+            {currentUser?.role === 'student' && (
+              <Link to="/hackathons" className="btn btn-outline">
+                Explore Hackathons
+              </Link>
+            )}
           </div>
         </div>
       </section>

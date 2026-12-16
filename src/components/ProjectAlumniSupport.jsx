@@ -39,25 +39,41 @@ export function ProjectAlumniSupport({
     setIsPickerOpen(true);
   };
 
-  const handleConfirmJoin = () => {
-    const joined = joinProjectAsAlumni(project.id, selectedRole);
-    if (!joined) return;
-    setIsPickerOpen(false);
-    showToast({
-      type: 'success',
-      title: myEntry ? 'Support role updated' : 'Joined project',
-      message: `Listed on "${project.title}" as: ${joined.roleType} ${joined.name}.`,
-    });
+  const handleConfirmJoin = async () => {
+    try {
+      const joined = await joinProjectAsAlumni(project.id, selectedRole);
+      if (!joined) return;
+      setIsPickerOpen(false);
+      showToast({
+        type: 'success',
+        title: myEntry ? 'Support role updated' : 'Joined project',
+        message: `Listed on "${project.title}" as: ${joined.roleType} ${joined.name}.`,
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to update project support',
+        message: error?.message || 'Your support role could not be updated.',
+      });
+    }
   };
 
-  const handleLeave = () => {
-    leaveProjectAsAlumni(project.id);
-    setIsPickerOpen(false);
-    showToast({
-      type: 'info',
-      title: 'Removed from project',
-      message: `You are no longer listed on "${project.title}".`,
-    });
+  const handleLeave = async () => {
+    try {
+      await leaveProjectAsAlumni(project.id);
+      setIsPickerOpen(false);
+      showToast({
+        type: 'info',
+        title: 'Removed from project',
+        message: `You are no longer listed on "${project.title}".`,
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Unable to leave project',
+        message: error?.message || 'Your support attribution could not be removed.',
+      });
+    }
   };
 
   return (

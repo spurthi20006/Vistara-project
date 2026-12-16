@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { CopyButton } from '../components/CopyButton';
@@ -15,11 +15,56 @@ import './ProjectsPage.css';
 export function ProjectDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { currentUser, projects, deleteProject } = useAppData();
+  const {
+    currentUser,
+    projects,
+    projectLoading,
+    projectError,
+    refreshProjects,
+    fetchProjectById,
+    deleteProject,
+  } = useAppData();
   const { showToast } = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const project = projects.find((item) => item.id === id);
+
+  useEffect(() => {
+    if (id) fetchProjectById(id);
+  }, [id, fetchProjectById]);
+
+  if (!project && projectLoading) {
+    return (
+      <section className="page-section">
+        <PageMeta title="Loading Project" description="Loading project details." />
+        <div className="container">
+          <div className="card" role="status">Loading project details...</div>
+        </div>
+      </section>
+    );
+  }
+
+  if (!project && projectError) {
+    return (
+      <section className="page-section">
+        <PageMeta title="Unable to Load Project" description="Project details could not be loaded." />
+        <div className="container">
+          <div className="card" role="alert">
+            <h1>Unable to load project</h1>
+            <p className="card-muted">{projectError}</p>
+            <div className="card-actions-row">
+              <button type="button" className="btn btn-primary" onClick={() => fetchProjectById(id)}>
+                Try Again
+              </button>
+              <button type="button" className="btn btn-outline" onClick={refreshProjects}>
+                Reload Projects
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!project) {
     return (
@@ -47,7 +92,7 @@ export function ProjectDetailPage() {
 
   const isOwner = Boolean(currentUser && project.ownerId && currentUser.id === project.ownerId);
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!isOwner) {
       showToast({
         type: 'error',
@@ -57,14 +102,23 @@ export function ProjectDetailPage() {
       setConfirmOpen(false);
       return;
     }
-    deleteProject(project.id);
-    setConfirmOpen(false);
-    showToast({
-      type: 'info',
-      title: 'Project deleted',
-      message: `"${project.title}" has been removed.`,
-    });
-    navigate('/projects');
+    try {
+      await deleteProject(project.id);
+      setConfirmOpen(false);
+      showToast({
+        type: 'info',
+        title: 'Project deleted',
+        message: `"${project.title}" has been removed.`,
+      });
+      navigate('/projects');
+    } catch (error) {
+      setConfirmOpen(false);
+      showToast({
+        type: 'error',
+        title: 'Unable to delete project',
+        message: error?.message || 'The project could not be deleted.',
+      });
+    }
   };
 
   return (

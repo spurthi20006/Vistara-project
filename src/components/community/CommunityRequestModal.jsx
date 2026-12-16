@@ -23,8 +23,6 @@ const INITIAL_FORM = {
 export function CommunityRequestModal({
   isOpen,
   currentUser,
-  existingUsers = [],
-  existingRequests = [],
   onSubmit,
   onClose,
 }) {
@@ -70,8 +68,6 @@ export function CommunityRequestModal({
 
     const validationErrors = validateCommunityRequestForm(formData, {
       requesterEmail: currentUser.email,
-      existingUsers,
-      existingRequests,
     });
 
     if (Object.keys(validationErrors).length > 0) {
@@ -145,7 +141,7 @@ export function CommunityRequestModal({
             </span>
             <span className="um-email-cell">
               {currentUser.email}
-              {currentUser.department ? ` · ${currentUser.department}` : ''}
+              {currentUser.branchCode ? ` · ${currentUser.branchCode}` : ''}
               {currentUser.year || currentUser.graduationYear
                 ? ` · ${currentUser.year || currentUser.graduationYear}`
                 : ''}
@@ -296,10 +292,9 @@ export function CommunityRequestModal({
             <div>
               <span className="um-detail-label">Dedicated Community Account Credentials</span>
               <p className="um-user-submeta" style={{ margin: '0.2rem 0 0' }}>
-                These credentials belong exclusively to the community account—separate from your
-                personal student login. After admin approval, you can manage the community both
-                from your student account (as Initial Community Manager) and via these dedicated
-                credentials.
+                These credentials belong exclusively to the separate Community account. The backend
+                provisions that account after administrator approval; your Student login remains
+                separate.
               </p>
             </div>
 
@@ -346,9 +341,9 @@ export function CommunityRequestModal({
             </div>
 
             <p className="um-user-submeta" style={{ margin: 0 }}>
-              <strong>Security Notice:</strong> Passwords are hashed locally with PBKDF2-SHA256 and
-              never stored in plaintext or exposed to administrators. Full server-side BCrypt
-              hashing and multi-user authentication require the Spring Boot backend.
+              <strong>Security Notice:</strong> The password is sent to the backend for provisioning
+              the separate Community identity in Supabase Auth. It is not stored in Vistara
+              PostgreSQL or browser localStorage, and it is never returned to administrators.
             </p>
           </div>
 

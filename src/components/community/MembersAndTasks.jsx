@@ -42,6 +42,7 @@ export function MembersSection({
   });
 
   const resolveProfileRoute = (person) => {
+    if (person.studentId) return `/students/${person.studentId}`;
     const emailLower = String(person.email || '').trim().toLowerCase();
     const nameLower = String(person.name || '').trim().toLowerCase();
     const studentMatch = students.find(
@@ -99,7 +100,7 @@ export function MembersSection({
     setShowForm(true);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (form.name.trim().length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       showToast({
@@ -110,30 +111,38 @@ export function MembersSection({
       return;
     }
 
-    if (editingId) {
-      onUpdateMember(editingId, {
-        name: form.name.trim(),
-        email: form.email.trim(),
-        department: form.department.trim(),
-        year: form.year.trim(),
-        role: form.role,
-        responsibility: form.responsibility.trim(),
-        status: form.status,
-      });
+    try {
+      if (editingId) {
+        await onUpdateMember(editingId, {
+          name: form.name.trim(),
+          email: form.email.trim(),
+          department: form.department.trim(),
+          year: form.year.trim(),
+          role: form.role,
+          responsibility: form.responsibility.trim(),
+          status: form.status,
+        });
+        showToast({
+          type: 'success',
+          title: 'Member updated',
+          message: `Updated role & details for ${form.name.trim()}.`,
+        });
+      } else {
+        await onAddMember(form);
+        showToast({
+          type: 'success',
+          title: 'Member added',
+          message: `${form.name.trim()} added to the community roster.`,
+        });
+      }
+      resetForm();
+    } catch (err) {
       showToast({
-        type: 'success',
-        title: 'Member updated',
-        message: `Updated role & details for ${form.name.trim()}.`,
-      });
-    } else {
-      onAddMember(form);
-      showToast({
-        type: 'success',
-        title: 'Member added',
-        message: `${form.name.trim()} added to the community roster.`,
+        type: 'error',
+        title: 'Unable to save member',
+        message: err?.message || 'Please try again.',
       });
     }
-    resetForm();
   };
 
   return (
@@ -174,6 +183,7 @@ export function MembersSection({
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 placeholder="e.g. Rhea Kapoor"
+                disabled={Boolean(editingId)}
                 required
               />
             </div>
@@ -186,6 +196,7 @@ export function MembersSection({
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
                 placeholder="rhea.kapoor@vistara.edu.in"
+                disabled={Boolean(editingId)}
                 required
               />
             </div>
@@ -222,6 +233,7 @@ export function MembersSection({
                 className="form-input"
                 value={form.department}
                 onChange={(e) => setForm({ ...form, department: e.target.value })}
+                disabled={Boolean(editingId)}
               />
             </div>
             <div className="form-field">
@@ -232,6 +244,7 @@ export function MembersSection({
                 className="form-input"
                 value={form.year}
                 onChange={(e) => setForm({ ...form, year: e.target.value })}
+                disabled={Boolean(editingId)}
               />
             </div>
           </div>
@@ -324,13 +337,21 @@ export function MembersSection({
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={() => {
-                          onApproveJoinRequest(req, selectedRole);
-                          showToast({
-                            type: 'success',
-                            title: 'Member approved',
-                            message: `${req.name} joined the community as ${selectedRole}.`,
-                          });
+                        onClick={async () => {
+                          try {
+                            await onApproveJoinRequest(req, selectedRole);
+                            showToast({
+                              type: 'success',
+                              title: 'Member approved',
+                              message: `${req.name} joined the community as ${selectedRole}.`,
+                            });
+                          } catch (err) {
+                            showToast({
+                              type: 'error',
+                              title: 'Unable to approve request',
+                              message: err?.message || 'Please try again.',
+                            });
+                          }
                         }}
                       >
                         Approve
@@ -338,13 +359,21 @@ export function MembersSection({
                       <button
                         type="button"
                         className="btn btn-outline btn-sm"
-                        onClick={() => {
-                          onDeclineJoinRequest(req);
-                          showToast({
-                            type: 'info',
-                            title: 'Request declined',
-                            message: `Declined join request from ${req.name}.`,
-                          });
+                        onClick={async () => {
+                          try {
+                            await onDeclineJoinRequest(req);
+                            showToast({
+                              type: 'info',
+                              title: 'Request declined',
+                              message: `Declined join request from ${req.name}.`,
+                            });
+                          } catch (err) {
+                            showToast({
+                              type: 'error',
+                              title: 'Unable to decline request',
+                              message: err?.message || 'Please try again.',
+                            });
+                          }
                         }}
                       >
                         Decline
@@ -442,13 +471,21 @@ export function MembersSection({
                         <button
                           type="button"
                           className="btn btn-danger btn-sm"
-                          onClick={() => {
-                            onRemoveMember(member);
-                            showToast({
-                              type: 'info',
-                              title: 'Member removed',
-                              message: `${member.name} was removed from the roster.`,
-                            });
+                          onClick={async () => {
+                            try {
+                              await onRemoveMember(member);
+                              showToast({
+                                type: 'info',
+                                title: 'Member removed',
+                                message: `${member.name} was removed from the roster.`,
+                              });
+                            } catch (err) {
+                              showToast({
+                                type: 'error',
+                                title: 'Unable to remove member',
+                                message: err?.message || 'Please try again.',
+                              });
+                            }
                           }}
                         >
                           Remove
@@ -543,7 +580,7 @@ export function TasksSection({ tasks = [], members = [], onSaveTask, onUpdateTas
     setShowForm(false);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (form.title.trim().length < 3 || !form.deadline) {
       showToast({
@@ -553,13 +590,21 @@ export function TasksSection({ tasks = [], members = [], onSaveTask, onUpdateTas
       });
       return;
     }
-    onSaveTask(form, editingId);
-    showToast({
-      type: 'success',
-      title: editingId ? 'Task updated' : 'Task created',
-      message: `"${form.title.trim()}" assigned to ${form.assignee || 'Unassigned'}.`,
-    });
-    resetForm();
+    try {
+      await onSaveTask(form, editingId);
+      showToast({
+        type: 'success',
+        title: editingId ? 'Task updated' : 'Task created',
+        message: `"${form.title.trim()}" assigned to ${form.assignee || 'Unassigned'}.`,
+      });
+      resetForm();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save task',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   return (
@@ -735,13 +780,21 @@ export function TasksSection({ tasks = [], members = [], onSaveTask, onUpdateTas
                       className="form-select cdash-inline-select"
                       value={task.status}
                       aria-label={`Update status for ${task.title}`}
-                      onChange={(e) => {
-                        onUpdateTaskStatus(task, e.target.value);
-                        showToast({
-                          type: 'success',
-                          title: 'Progress updated',
-                          message: `"${task.title}" is now ${e.target.value}.`,
-                        });
+                      onChange={async (e) => {
+                        try {
+                          await onUpdateTaskStatus(task, e.target.value);
+                          showToast({
+                            type: 'success',
+                            title: 'Progress updated',
+                            message: `"${task.title}" is now ${e.target.value}.`,
+                          });
+                        } catch (err) {
+                          showToast({
+                            type: 'error',
+                            title: 'Unable to update task',
+                            message: err?.message || 'Please try again.',
+                          });
+                        }
                       }}
                     >
                       <option value="Pending">Pending</option>
@@ -769,13 +822,21 @@ export function TasksSection({ tasks = [], members = [], onSaveTask, onUpdateTas
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      onClick={() => {
-                        onDeleteTask(task);
-                        showToast({
-                          type: 'info',
-                          title: 'Task deleted',
-                          message: `Removed "${task.title}".`,
-                        });
+                      onClick={async () => {
+                        try {
+                          await onDeleteTask(task);
+                          showToast({
+                            type: 'info',
+                            title: 'Task deleted',
+                            message: `Removed "${task.title}".`,
+                          });
+                        } catch (err) {
+                          showToast({
+                            type: 'error',
+                            title: 'Unable to delete task',
+                            message: err?.message || 'Please try again.',
+                          });
+                        }
                       }}
                     >
                       Delete

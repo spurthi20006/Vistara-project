@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CopyButton } from './CopyButton';
 import { AlumniPostInteractions } from './AlumniPostInteractions';
@@ -8,6 +8,7 @@ import { ProjectVideoPlayer } from './ProjectVideoPlayer';
 import { ProjectAlumniSupport } from './ProjectAlumniSupport';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
+import * as feedService from '../services/feedService';
 import { ALUMNI_POST_TAGS, CAMPUS_BRANCHES } from '../data/mockData';
 import {
   FEED_POST_TYPES,
@@ -15,14 +16,8 @@ import {
   ANNOUNCEMENT_AUDIENCE_LABELS,
   normalizeTargetAudience,
   normalizeTargetBranches,
-  canUserViewAnnouncement,
   canUserPublishCommunityPost,
-  canUserEditPost,
-  canUserDeletePost,
-  canUserPinPost,
-  isApprovedActiveCommunity,
   formatAnnouncementAudienceSummary,
-  formatBranchTargets,
   sortSharedFeedItems,
   validateOfficialAnnouncementForm,
 } from '../utils/announcementsFeed';
@@ -78,24 +73,7 @@ function readFileAsAttachment(file, onLoaded) {
 
 export function CampusFeed({ isAdminSection = false }) {
   const {
-    alumni,
     communities,
-    projects,
-    questions,
-    officialAnnouncements,
-    communityUpdates,
-    alumniPosts,
-    addAlumniPost,
-    updateAlumniPost,
-    deleteAlumniPost,
-    addCommunityUpdate,
-    updateCommunityUpdate,
-    deleteCommunityUpdate,
-    adminCreateOfficialAnnouncement,
-    adminUpdateOfficialAnnouncement,
-    adminDeleteOfficialAnnouncement,
-    togglePinFeedPost,
-    likeCommunityUpdate,
     upvoteQuestion,
     currentUser,
   } = useAppData();
@@ -106,6 +84,9 @@ export function CampusFeed({ isAdminSection = false }) {
   const [selectedPostTag, setSelectedPostTag] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [upvotedQuestions, setUpvotedQuestions] = useState(new Set());
+  const [backendPosts, setBackendPosts] = useState([]);
+  const [feedLoading, setFeedLoading] = useState(true);
+  const [feedError, setFeedError] = useState('');
 
   const isAdmin = currentUser?.role === 'admin';
   const isAlumni = currentUser?.role === 'alumni';
@@ -118,10 +99,23 @@ export function CampusFeed({ isAdminSection = false }) {
   const [postForm, setPostForm] = useState(EMPTY_POST_FORM);
 
   // Community Post Modal State (create & edit)
-  const manageableCommunities = useMemo(
-    () => (communities || []).filter((c) => canUserPublishCommunityPost(c, currentUser)),
-    [communities, currentUser]
-  );
+  const manageableCommunities = useMemo(() => {
+    if (currentUser?.role !== 'community') return [];
+    const contextCommunities = (communities || []).filter((c) =>
+      canUserPublishCommunityPost(c, currentUser)
+    );
+    if (currentUser?.role === 'community' && currentUser.communityId) {
+      const exists = contextCommunities.some((c) => c.id === currentUser.communityId);
+      if (!exists) {
+        contextCommunities.push({
+          id: currentUser.communityId,
+          name: currentUser.name || 'Campus Community',
+          category: currentUser.category || 'Community',
+        });
+      }
+    }
+    return contextCommunities;
+  }, [communities, currentUser]);
   const [isCommunityModalOpen, setIsCommunityModalOpen] = useState(false);
   const [editingCommunityPostId, setEditingCommunityPostId] = useState(null);
   const [communityPostForm, setCommunityPostForm] = useState(EMPTY_COMMUNITY_POST_FORM);
@@ -144,195 +138,100 @@ export function CampusFeed({ isAdminSection = false }) {
     }
   }, [searchParams, isAlumni, isAdminSection, setSearchParams]);
 
+  const refreshBackendFeed = useCallback(async () => {
+    setFeedLoading(true);
+    setFeedError('');
+    try {
+      const page = await feedService.getFeed({ page: 0, size: 100 });
+      setBackendPosts(Array.isArray(page?.content) ? page.content : []);
+    } catch (err) {
+      setBackendPosts([]);
+      setFeedError(err?.message || 'Unable to load the Campus Feed.');
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentUser) {
+      refreshBackendFeed();
+    }
+  }, [currentUser, refreshBackendFeed]);
+
   // Aggregate and normalize shared feed items
   const allFeedItems = useMemo(() => {
-    const communityMap = new Map((communities || []).map((c) => [c.id, c]));
+    const backendItems = (backendPosts || []).map((post) => {
+      const attachments = Array.isArray(post.attachments) ? post.attachments : [];
+      const photo = attachments.find((a) => a.attachmentType === 'PHOTO');
+      const video = attachments.find((a) => a.attachmentType === 'VIDEO');
+      const file = attachments.find((a) => a.attachmentType === 'FILE');
+      const postType = String(post.postType || '').toUpperCase();
+      const isAnnouncement = postType === FEED_POST_TYPES.ADMIN_ANNOUNCEMENT;
+      const isCommunity = postType === FEED_POST_TYPES.COMMUNITY_POST;
+      const feedType = isAnnouncement ? 'announcement' : isCommunity ? 'community' : 'alumni';
 
-    const officialItems = (officialAnnouncements || [])
-      .filter((ann) => canUserViewAnnouncement(ann, currentUser))
-      .map((ann) => ({
-        id: `feed-oann-${ann.id}`,
-        originalId: ann.id,
-        postType: FEED_POST_TYPES.ADMIN_ANNOUNCEMENT,
-        feedType: 'announcement',
-        badgeLabel: 'Official Announcement',
-        author: ann.authorName || 'Vistara Administration',
-        authorRole: `${ann.authorRole || 'Campus Administration'} · ${formatAnnouncementAudienceSummary(
-          ann.targetAudience,
-          ann.targetBranches
-        )}`,
-        authorAvatar: '',
-        title: ann.title,
-        summary: ann.content,
-        date: ann.createdAt || '2026-12-01',
-        createdTimestamp: ann.createdTimestamp || ann.createdAt || '2026-12-01',
-        primaryTag: 'Official',
-        tags: formatBranchTargets(ann.targetBranches),
-        schedule: ann.schedule || '',
-        linkUrl: ann.linkUrl || '',
-        photoUrl: ann.photoUrl || '',
-        videoUrl: ann.videoUrl || '',
-        fileAttachment: ann.fileAttachment || null,
-        targetAudience: ann.targetAudience,
-        targetBranches: ann.targetBranches,
-        isPinned: Boolean(ann.isPinned),
-        pinnedBy: ann.pinnedBy || '',
-        pinnedAt: ann.pinnedAt || '',
-        rawRecord: { ...ann, postType: FEED_POST_TYPES.ADMIN_ANNOUNCEMENT },
-        targetUrl: isAdmin ? '' : '/',
-      }));
-
-    const communityItems = (communityUpdates || [])
-      .filter((cupd) => {
-        const comm = communityMap.get(cupd.communityId);
-        // If community exists, verify it is active/approved; hide posts from suspended/deleted communities
-        return comm ? isApprovedActiveCommunity(comm) : true;
-      })
-      .map((cupd) => {
-        const comm = communityMap.get(cupd.communityId);
-        const communityTitle = comm?.name || cupd.communityName || 'Campus Community';
-        const communityCategory = comm?.category || cupd.category || 'Campus';
-        return {
-          id: `feed-comm-${cupd.id}`,
-          originalId: cupd.id,
-          postType: FEED_POST_TYPES.COMMUNITY_POST,
-          communityId: cupd.communityId,
-          feedType: 'community',
-          badgeLabel: 'Community Post',
-          // Display community identity as primary author, never personal profile of manager
-          author: communityTitle,
-          authorRole: `${communityCategory} Community`,
-          communityLogo: comm?.logo || cupd.communityLogo || '🏛️',
-          title: cupd.title,
-          summary: cupd.content,
-          date: cupd.createdAt || '2026-11-20',
-          createdTimestamp: cupd.createdTimestamp || cupd.createdAt || '2026-11-20',
-          primaryTag: communityCategory,
-          tags: [communityTitle],
-          schedule: cupd.schedule || '',
-          linkUrl: cupd.linkUrl || '',
-          photoUrl: cupd.photoUrl || '',
-          videoUrl: cupd.videoUrl || '',
-          fileAttachment: cupd.fileAttachment || null,
-          likesCount: Number(cupd.likesCount || 0),
-          likedBy: Array.isArray(cupd.likedBy) ? cupd.likedBy : [],
-          commentsCount: Number(cupd.commentsCount || 0),
-          isPinned: Boolean(cupd.isPinned),
-          pinnedBy: cupd.pinnedBy || '',
-          pinnedAt: cupd.pinnedAt || '',
-          rawRecord: { ...cupd, postType: FEED_POST_TYPES.COMMUNITY_POST },
-          targetUrl: isAlumni || isAdmin ? '' : `/communities/${cupd.communityId}`,
-        };
-      });
-
-    const alumniItems = (alumniPosts || []).map((apost) => {
-      const explicitTags = Array.isArray(apost.tags) ? apost.tags : [];
-      const cat = apost.category || 'Mentorship';
-      const authorRecord = (alumni || []).find((a) => a.id === apost.authorId);
       return {
-        id: `feed-alumni-${apost.id}`,
-        originalId: apost.id,
-        postType: FEED_POST_TYPES.ALUMNI_POST,
-        authorId: apost.authorId,
-        authorAvatar: apost.authorAvatar || authorRecord?.avatar || '',
-        feedType: 'alumni',
-        badgeLabel: 'Alumni Post',
-        author: apost.author,
-        authorRole: apost.authorRole,
-        title: apost.title,
-        summary: apost.content,
-        date: apost.createdAt || '2026-11-28',
-        createdTimestamp: apost.createdTimestamp || apost.createdAt || '2026-11-28',
-        primaryTag: cat,
-        postTags: explicitTags,
-        tags: cat.toLowerCase() === 'alumni' ? [] : ['Alumni'],
-        linkUrl: apost.linkUrl,
-        schedule: apost.schedule,
-        photoUrl: apost.photoUrl,
-        videoUrl: apost.videoUrl,
-        fileAttachment: apost.fileAttachment,
-        likesCount: apost.likesCount || 0,
-        likedBy: Array.isArray(apost.likedBy) ? apost.likedBy : [],
-        commentsCount: Array.isArray(apost.comments)
-          ? apost.comments.length
-          : apost.commentsCount || 0,
-        comments: Array.isArray(apost.comments) ? apost.comments : [],
-        isPinned: Boolean(apost.isPinned),
-        pinnedBy: apost.pinnedBy || '',
-        pinnedAt: apost.pinnedAt || '',
-        rawRecord: { ...apost, postType: FEED_POST_TYPES.ALUMNI_POST },
-        targetUrl: isAdmin ? '' : `/alumni/${apost.authorId}`,
+        id: `feed-${postType.toLowerCase()}-${post.id}`,
+        originalId: post.id,
+        postType,
+        authorId: post.authorUserId,
+        authorAvatar: post.authorAvatarUrl || '',
+        author: isCommunity
+          ? (post.communityName || 'Campus Community')
+          : isAnnouncement
+            ? 'Vistara Administration'
+            : (post.authorName || 'Alumni Mentor'),
+        authorRole: isCommunity
+          ? `${post.category || 'Campus'} Community`
+          : (post.authorRoleLabel || (isAnnouncement ? 'Campus Administration' : 'Alumni')),
+        communityId: post.communityId || '',
+        communityLogo: '🏛️',
+        feedType,
+        badgeLabel: isAnnouncement ? 'Official Announcement' : isCommunity ? 'Community Post' : 'Alumni Post',
+        title: post.title,
+        summary: post.content,
+        date: post.createdAt || '',
+        createdTimestamp: post.createdAt || '',
+        primaryTag: post.category || (isAnnouncement ? 'Official' : isCommunity ? 'Community' : 'Mentorship'),
+        postTags: Array.isArray(post.tags) ? post.tags : [],
+        tags: isAnnouncement
+          ? (Array.isArray(post.targetBranches) ? post.targetBranches : [])
+          : (Array.isArray(post.tags) ? post.tags : []),
+        schedule: post.scheduleLabel || '',
+        linkUrl: post.linkUrl || '',
+        photoUrl: photo?.url || '',
+        videoUrl: video?.url || '',
+        fileAttachment: file ? { name: file.fileName, size: file.sizeBytes ? `${file.sizeBytes} bytes` : '', url: file.url } : null,
+        targetAudience: post.targetAudience || null,
+        targetBranches: Array.isArray(post.targetBranches) ? post.targetBranches : [],
+        likesCount: Number(post.likesCount || 0),
+        likedBy: post.likedByMe ? [currentUser?.id] : [],
+        commentsCount: Number(post.commentsCount || 0),
+        comments: (post.comments || []).map((comment) => ({
+          id: comment.id,
+          authorId: comment.authorUserId,
+          author: comment.authorName,
+          authorRole: comment.authorRoleLabel,
+          authorAvatar: comment.authorAvatarUrl || '',
+          text: comment.body,
+          createdAt: comment.createdAt || '',
+        })),
+        isPinned: Boolean(post.pinned),
+        pinnedBy: post.pinnedByName || '',
+        pinnedAt: post.pinnedAt || '',
+        rawRecord: {
+          ...post,
+          postType,
+          canEdit: post.canEdit,
+          canDelete: post.canDelete,
+          canPin: post.canPin,
+        },
+        targetUrl: isAnnouncement ? '' : isCommunity ? `/communities/${post.communityId || ''}` : isAdmin ? '' : `/alumni/${post.authorUserId}`,
       };
     });
 
-    const projectItems = isAdminSection
-      ? []
-      : (projects || []).map((proj) => ({
-          id: `feed-proj-${proj.id}`,
-          originalId: proj.id,
-          feedType: 'project',
-          badgeLabel: 'New Project',
-          author: Array.isArray(proj.team) ? proj.team.join(', ') : 'Student Team',
-          authorRole: 'Student Creator',
-          title: proj.title,
-          summary: proj.summary,
-          date: proj.updatedAt || '2026-11-15',
-          createdTimestamp: proj.updatedAt || '2026-11-15',
-          primaryTag: proj.domain,
-          tags: proj.techStack || [],
-          thumbnail: proj.thumbnail,
-          videoUrl: proj.videoUrl || '',
-          githubUrl: proj.githubUrl,
-          deploymentUrl: proj.deploymentUrl,
-          ownerId: proj.ownerId,
-          likesCount: Number(proj.likesCount || 0),
-          likedBy: Array.isArray(proj.likedBy) ? proj.likedBy : [],
-          alumniSupport: Array.isArray(proj.alumniSupport) ? proj.alumniSupport : [],
-          isPinned: false,
-          targetUrl: `/projects/${proj.id}`,
-        }));
-
-    const questionItems = isAdminSection
-      ? []
-      : (questions || []).map((q) => ({
-          id: `feed-q-${q.id}`,
-          originalId: q.id,
-          feedType: 'post',
-          badgeLabel: 'Campus Q&A Post',
-          author: q.author,
-          authorRole: q.authorRole,
-          title: q.title,
-          summary: q.body,
-          date: q.createdAt || '2026-11-10',
-          createdTimestamp: q.createdAt || '2026-11-10',
-          primaryTag: q.tag,
-          tags: ['Discussion', q.tag],
-          upvotes: q.upvotes,
-          answersCount: q.answers ? q.answers.length : 0,
-          isPinned: false,
-          targetUrl: '/questions',
-        }));
-
-    return sortSharedFeedItems([
-      ...officialItems,
-      ...alumniItems,
-      ...communityItems,
-      ...projectItems,
-      ...questionItems,
-    ]);
-  }, [
-    officialAnnouncements,
-    projects,
-    communityUpdates,
-    communities,
-    alumniPosts,
-    alumni,
-    questions,
-    currentUser,
-    isAlumni,
-    isAdmin,
-    isAdminSection,
-  ]);
+    return sortSharedFeedItems(backendItems);
+  }, [backendPosts, currentUser, isAdmin]);
 
   const availableAlumniTags = useMemo(() => {
     const seen = new Set();
@@ -347,14 +246,15 @@ export function CampusFeed({ isAdminSection = false }) {
       }
     };
     ALUMNI_POST_TAGS.forEach(pushTag);
-    (alumniPosts || []).forEach((post) => {
+    (backendPosts || []).forEach((post) => {
+      if (String(post.postType || '').toUpperCase() !== FEED_POST_TYPES.ALUMNI_POST) return;
       if (Array.isArray(post.tags)) {
         post.tags.forEach(pushTag);
       }
       if (post.category) pushTag(post.category);
     });
     return collected;
-  }, [alumniPosts]);
+  }, [backendPosts]);
 
   // Filtered by active tab, tag dropdown, and search query (preserves sort order!)
   const filteredFeed = useMemo(() => {
@@ -397,8 +297,17 @@ export function CampusFeed({ isAdminSection = false }) {
     );
   }, [allFeedItems, effectiveTab, selectedPostTag, searchQuery]);
 
-  const handleLikeUpdate = (updateId) => {
-    likeCommunityUpdate(updateId);
+  const handleLikeUpdate = async (updateId) => {
+    try {
+      await feedService.toggleLike(updateId);
+      await refreshBackendFeed();
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to update like',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   const handleUpvoteQuestion = (questionId) => {
@@ -467,7 +376,7 @@ export function CampusFeed({ isAdminSection = false }) {
     });
   };
 
-  const handlePublishPost = (e) => {
+  const handlePublishPost = async (e) => {
     e.preventDefault();
 
     if (postModalMode === 'admin') {
@@ -493,17 +402,19 @@ export function CampusFeed({ isAdminSection = false }) {
           targetAudience: postForm.targetAudience,
           targetBranches: postForm.targetBranches,
           isPinned: Boolean(postForm.isPinned),
+          category: postForm.category,
+          tags: postForm.tags,
         };
 
         if (editingPostId) {
-          adminUpdateOfficialAnnouncement(editingPostId, payload);
+          await feedService.updatePost(editingPostId, payload);
           showToast({
             type: 'success',
             title: 'Announcement Updated',
             message: 'Your official announcement changes are live for the selected audience.',
           });
         } else {
-          adminCreateOfficialAnnouncement(payload);
+          await feedService.createAnnouncement(payload);
           showToast({
             type: 'success',
             title: 'Announcement Published!',
@@ -514,6 +425,7 @@ export function CampusFeed({ isAdminSection = false }) {
           });
         }
 
+        await refreshBackendFeed();
         setEditingPostId(null);
         setPostForm(EMPTY_POST_FORM);
         setIsPostModalOpen(false);
@@ -551,14 +463,14 @@ export function CampusFeed({ isAdminSection = false }) {
       };
 
       if (editingPostId) {
-        updateAlumniPost(editingPostId, payload);
+        await feedService.updatePost(editingPostId, payload);
         showToast({
           type: 'success',
           title: 'Post Updated',
           message: 'Your alumni post changes are live on the Campus Feed.',
         });
       } else {
-        addAlumniPost(payload);
+        await feedService.createAlumniPost(payload);
         showToast({
           type: 'success',
           title: 'Post Published!',
@@ -566,6 +478,7 @@ export function CampusFeed({ isAdminSection = false }) {
         });
       }
 
+      await refreshBackendFeed();
       setEditingPostId(null);
       setPostForm(EMPTY_POST_FORM);
       setIsPostModalOpen(false);
@@ -605,7 +518,7 @@ export function CampusFeed({ isAdminSection = false }) {
     setIsCommunityModalOpen(true);
   };
 
-  const handleSaveCommunityPost = (e) => {
+  const handleSaveCommunityPost = async (e) => {
     e.preventDefault();
     if (
       !communityPostForm.communityId ||
@@ -636,7 +549,7 @@ export function CampusFeed({ isAdminSection = false }) {
       };
 
       if (editingCommunityPostId) {
-        updateCommunityUpdate(editingCommunityPostId, payload);
+        await feedService.updatePost(editingCommunityPostId, payload);
         showToast({
           type: 'success',
           title: 'Community Post Updated',
@@ -645,7 +558,7 @@ export function CampusFeed({ isAdminSection = false }) {
           }.`,
         });
       } else {
-        addCommunityUpdate(payload);
+        await feedService.createCommunityPost(payload);
         showToast({
           type: 'success',
           title: 'Community Post Published',
@@ -653,6 +566,7 @@ export function CampusFeed({ isAdminSection = false }) {
         });
       }
 
+      await refreshBackendFeed();
       setEditingCommunityPostId(null);
       setCommunityPostForm(EMPTY_COMMUNITY_POST_FORM);
       setIsCommunityModalOpen(false);
@@ -665,13 +579,14 @@ export function CampusFeed({ isAdminSection = false }) {
     }
   };
 
-  const handleTogglePin = (item) => {
+  const handleTogglePin = async (item) => {
     try {
-      const updated = togglePinFeedPost({ postType: item.postType, postId: item.originalId });
+      const updated = await feedService.togglePin(item.originalId);
+      await refreshBackendFeed();
       showToast({
         type: 'success',
-        title: updated.isPinned ? 'Post Pinned' : 'Post Unpinned',
-        message: updated.isPinned
+        title: updated.pinned ? 'Post Pinned' : 'Post Unpinned',
+        message: updated.pinned
           ? `"${item.title}" is now pinned near the top of the feed.`
           : `"${item.title}" has been unpinned.`,
       });
@@ -684,16 +599,11 @@ export function CampusFeed({ isAdminSection = false }) {
     }
   };
 
-  const handleConfirmDeletePost = () => {
+  const handleConfirmDeletePost = async () => {
     if (!pendingDeletePost) return;
     try {
-      if (pendingDeletePost.postType === FEED_POST_TYPES.ADMIN_ANNOUNCEMENT) {
-        adminDeleteOfficialAnnouncement(pendingDeletePost.originalId);
-      } else if (pendingDeletePost.postType === FEED_POST_TYPES.ALUMNI_POST) {
-        deleteAlumniPost(pendingDeletePost.originalId);
-      } else if (pendingDeletePost.postType === FEED_POST_TYPES.COMMUNITY_POST) {
-        deleteCommunityUpdate(pendingDeletePost.originalId);
-      }
+      await feedService.deletePost(pendingDeletePost.originalId);
+      await refreshBackendFeed();
       showToast({
         type: 'info',
         title: 'Post Deleted',
@@ -725,7 +635,7 @@ export function CampusFeed({ isAdminSection = false }) {
           <p className="page-subtitle">
             {isAdminSection
               ? 'View official campus announcements, alumni mentorship posts, and community updates in the shared feed layout.'
-              : 'Explore official campus announcements, alumni mentorship posts, community updates, student projects, and active Q&A discussions.'}
+              : 'Explore official campus announcements, alumni mentorship posts, and community updates.'}
           </p>
         </div>
 
@@ -884,7 +794,19 @@ export function CampusFeed({ isAdminSection = false }) {
       </div>
 
       {/* Feed Cards List */}
-      {filteredFeed.length === 0 ? (
+      {feedLoading ? (
+        <div className="card feed-empty-card" role="status">
+          <h3>Loading Campus Feed...</h3>
+        </div>
+      ) : feedError ? (
+        <div className="card feed-empty-card" role="alert">
+          <h3>Unable to load the Campus Feed</h3>
+          <p className="card-muted">{feedError}</p>
+          <button type="button" className="btn btn-outline btn-sm" onClick={refreshBackendFeed}>
+            Retry
+          </button>
+        </div>
+      ) : filteredFeed.length === 0 ? (
         <div className="card feed-empty-card">
           <h3>No updates match your filter</h3>
           <p className="card-muted">Try adjusting your search terms or clearing the filter.</p>
@@ -908,11 +830,11 @@ export function CampusFeed({ isAdminSection = false }) {
               Array.isArray(item.likedBy) &&
               item.likedBy.includes(currentUser?.id || 'guest');
             const canPinThis =
-              item.rawRecord && canUserPinPost(item.rawRecord, currentUser, communities);
+              Boolean(item.rawRecord?.canPin);
             const canEditThis =
-              item.rawRecord && canUserEditPost(item.rawRecord, currentUser, communities);
+              Boolean(item.rawRecord?.canEdit);
             const canDeleteThis =
-              item.rawRecord && canUserDeletePost(item.rawRecord, currentUser, communities);
+              Boolean(item.rawRecord?.canDelete);
 
             return (
               <article
@@ -1176,14 +1098,16 @@ export function CampusFeed({ isAdminSection = false }) {
 
                     {item.feedType === 'community' && (
                       <>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isCommunityLiked ? 'btn-primary' : 'btn-outline'}`}
-                          onClick={() => handleLikeUpdate(item.originalId)}
-                          aria-label={`Like update. Currently ${item.likesCount} likes.`}
-                        >
-                          👍 {item.likesCount}
-                        </button>
+                        {!isAdmin && (
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isCommunityLiked ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => handleLikeUpdate(item.originalId)}
+                            aria-label={`Like update. Currently ${item.likesCount} likes.`}
+                          >
+                            👍 {item.likesCount}
+                          </button>
+                        )}
                         {item.linkUrl && (
                           <a
                             href={item.linkUrl}
@@ -1247,7 +1171,9 @@ export function CampusFeed({ isAdminSection = false }) {
                   </div>
                 </div>
 
-                {item.feedType === 'alumni' && <AlumniPostInteractions post={item} />}
+                {item.feedType === 'alumni' && (
+                  <AlumniPostInteractions post={item} onChange={refreshBackendFeed} />
+                )}
               </article>
             );
           })}

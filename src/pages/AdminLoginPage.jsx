@@ -7,7 +7,7 @@ import { useToast } from '../hooks/useToast';
 import './AuthPages.css';
 
 export function AdminLoginPage() {
-  const { currentUser, loginAdmin, hasConfiguredAdmin } = useAppData();
+  const { currentUser, loginAdmin } = useAppData();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -26,6 +26,7 @@ export function AdminLoginPage() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (isSubmitting) return;
     setAuthError('');
 
     const nextErrors = {};
@@ -75,7 +76,6 @@ export function AdminLoginPage() {
   };
 
   const errorEntries = Object.entries(errors);
-  const showDevSetupHint = Boolean(import.meta.env.DEV && !hasConfiguredAdmin);
 
   return (
     <section className="page-section">
@@ -94,14 +94,6 @@ export function AdminLoginPage() {
               Sign in with an authorized Vistara administrator account to open the Admin Dashboard.
             </p>
           </div>
-
-          {showDevSetupHint && (
-            <div className="utm-notice" role="note" style={{ marginBottom: 'var(--space-4)' }}>
-              <strong>Development Setup Required:</strong> No administrator account is initialized
-              yet. Run <code>npm run setup:admin</code> locally and restart the dev server to
-              configure an initial hashed admin account.
-            </div>
-          )}
 
           {currentUser && currentUser.role !== 'admin' && (
             <div className="utm-notice" role="note" style={{ marginBottom: 'var(--space-4)' }}>

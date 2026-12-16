@@ -30,25 +30,46 @@ export function VisibilitySelector({
   targetDepartments = [],
   onDepartmentsChange,
   defaultDepartment = '',
+  branches = null,
+  valueKey = 'name',
   error = '',
 }) {
+  const branchOptions =
+    Array.isArray(branches) && branches.length > 0 ? branches : CAMPUS_BRANCHES;
+
+  const getBranchValue = (branch) =>
+    valueKey === 'code' ? branch?.code || branch?.name : branch?.name || branch?.code;
+
+  const resolveDefaultValue = () => {
+    if (!defaultDepartment) return '';
+    if (valueKey !== 'code') return defaultDepartment;
+    const lower = String(defaultDepartment).trim().toLowerCase();
+    const matched = branchOptions.find(
+      (b) =>
+        String(b?.code || '').trim().toLowerCase() === lower ||
+        String(b?.name || '').trim().toLowerCase() === lower
+    );
+    return matched?.code || defaultDepartment;
+  };
+
   const handleSelectMode = (mode) => {
     onVisibilityChange(mode);
+    const defaultVal = resolveDefaultValue();
     if (
       mode === 'department' &&
       (!Array.isArray(targetDepartments) || targetDepartments.length === 0) &&
-      defaultDepartment
+      defaultVal
     ) {
-      onDepartmentsChange([defaultDepartment]);
+      onDepartmentsChange([defaultVal]);
     }
   };
 
-  const toggleDepartment = (branchName) => {
+  const toggleDepartment = (branchValue) => {
     const current = Array.isArray(targetDepartments) ? targetDepartments : [];
-    const exists = current.includes(branchName);
+    const exists = current.includes(branchValue);
     const next = exists
-      ? current.filter((d) => d !== branchName)
-      : [...current, branchName];
+      ? current.filter((d) => d !== branchValue)
+      : [...current, branchValue];
     onDepartmentsChange(next);
   };
 
@@ -91,19 +112,20 @@ export function VisibilitySelector({
       {visibility === 'department' && (
         <div className="visibility-dept-box">
           <span className="visibility-dept-title">
-            Select target department(s) ({CAMPUS_BRANCHES.length} branches):
+            Select target department(s) ({branchOptions.length} branches):
           </span>
           <div className="visibility-dept-chips">
-            {CAMPUS_BRANCHES.map((branch) => {
-              const active = Array.isArray(targetDepartments) && targetDepartments.includes(branch.name);
+            {branchOptions.map((branch) => {
+              const val = getBranchValue(branch);
+              const active = Array.isArray(targetDepartments) && targetDepartments.includes(val);
               return (
                 <button
-                  key={branch.code}
+                  key={branch.code || val}
                   type="button"
                   aria-pressed={active}
                   title={branch.name}
                   className={`visibility-dept-chip ${active ? 'is-active' : ''}`}
-                  onClick={() => toggleDepartment(branch.name)}
+                  onClick={() => toggleDepartment(val)}
                 >
                   {active ? '✓ ' : ''}
                   {branch.code} — {branch.name}

@@ -1,66 +1,60 @@
 import { useState, useRef, useEffect, useId, useMemo } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAppData } from '../context/AppDataContext';
+import { useConnections } from '../context/ConnectionContext';
+import { useNotifications } from '../context/NotificationContext';
 import { useToast } from '../hooks/useToast';
-import { NOTIFICATION_TYPE_META } from '../utils/notifications';
+import {
+  getNotificationTypeMeta,
+  resolveNotificationTargetUrl,
+} from '../utils/notifications';
 import './NotificationBell.css';
 
 export function NotificationBell({ variant = 'navbar' }) {
   const {
     currentUser,
-    alumni,
-    students,
-    peers,
-    acceptConnectionRequest,
-    rejectConnectionRequest,
+  } = useAppData();
+  const {
+    canManage,
+    loading: connectionsLoading,
+    error: connectionsError,
+    incoming,
+    loadConnections,
+    acceptRequest,
+    removeConnection,
+  } = useConnections();
+  const {
+    canAccess,
     notifications,
+    unreadCount,
+    page,
+    loading,
+    error,
+    loadNotifications,
     markNotificationAsRead,
     markAllNotificationsAsRead,
     deleteNotification,
-  } = useAppData();
+  } = useNotifications();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const panelId = useId();
   const wrapperRef = useRef(null);
   const [isOpen, setIsOpen] = useState(false);
+  const [connectionActionId, setConnectionActionId] = useState('');
 
   const isRequestsDropdown = variant === 'navbar';
 
   const incomingRequests = useMemo(() => {
-    if (!peers || typeof peers !== 'object') return [];
-    const allMembers = [
-      ...(alumni || []).map((a) => ({ ...a, memberKind: 'alumni' })),
-      ...(students || []).map((s) => ({ ...s, memberKind: 'student' })),
-    ];
-    return Object.entries(peers)
-      .filter(([, status]) => status === 'incoming')
-      .map(([memberId]) => {
-        const member = allMembers.find((m) => m.id === memberId);
-        if (!member) return null;
-        const isAlm = member.memberKind === 'alumni';
-        return {
-          id: member.id,
-          name: member.name,
-          avatar: member.avatar || '',
-          subtitle: isAlm
-            ? `${member.role}${member.company ? ` at ${member.company}` : ''}`
-            : `${member.year || 'Student'}${member.department ? ` · ${member.department}` : ''}`,
-          targetUrl: isAlm ? `/alumni/${member.id}` : `/students/${member.id}`,
-        };
-      })
-      .filter(Boolean);
-  }, [peers, alumni, students]);
-
-  const filteredNotifications = useMemo(
-    () => notifications.filter((item) => item.type !== 'connection_request'),
-    [notifications]
-  );
-
-  const unreadNotifsOnlyCount = useMemo(
-    () => filteredNotifications.filter((item) => !item.read).length,
-    [filteredNotifications]
-  );
+    return incoming.map((connection) => ({
+      id: connection.id,
+      peerId: connection.peer.userId,
+      name: connection.peer.name,
+      avatar: connection.peer.avatar,
+      subtitle: connection.peer.subtitle,
+      targetUrl: connection.peer.targetUrl,
+    }));
+  }, [incoming]);
 
   useEffect(() => {
     setIsOpen(false);
@@ -85,40 +79,117 @@ export function NotificationBell({ variant = 'navbar' }) {
   }, [isOpen]);
 
   if (!currentUser) return null;
+  if (isRequestsDropdown && !canManage) return null;
+  if (!isRequestsDropdown && !canAccess) return null;
 
-  const badgeCount = isRequestsDropdown ? incomingRequests.length : unreadNotifsOnlyCount;
+  const badgeCount = isRequestsDropdown ? incomingRequests.length : unreadCount;
   const badgeText = badgeCount > 99 ? '99+' : String(badgeCount);
-  const recentNotifications = filteredNotifications.slice(0, 7);
+  const recentNotifications = notifications.slice(0, 7);
 
   const handleOpenRequester = (req) => {
     setIsOpen(false);
-    navigate(req.targetUrl);
+    navigate(resolveNotificationTargetUrl(req.targetUrl, currentUser));
   };
 
-  const handleAcceptRequest = (req) => {
-    acceptConnectionRequest(req.id);
-    showToast({
-      type: 'success',
-      title: 'Connection accepted',
-      message: `You are now connected with ${req.name}.`,
-    });
+  const handleAcceptRequest = async (req) => {
+    setConnectionActionId(req.peerId);
+    try {
+      await acceptRequest(req.peerId);
+      showToast({
+        type: 'success',
+        title: 'Connection accepted',
+        message: `You are now connected with ${req.name}.`,
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Connection update failed',
+        message: error.message || 'Could not accept this request.',
+      });
+    } finally {
+      setConnectionActionId('');
+    }
   };
 
-  const handleDeclineRequest = (req) => {
-    rejectConnectionRequest(req.id);
-    showToast({
-      type: 'info',
-      title: 'Request declined',
-      message: `Removed connection request from ${req.name}.`,
-    });
+  const handleDeclineRequest = async (req) => {
+    setConnectionActionId(req.peerId);
+    try {
+      await removeConnection(req.peerId);
+      showToast({
+        type: 'info',
+        title: 'Request declined',
+        message: `Removed connection request from ${req.name}.`,
+      });
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Connection update failed',
+        message: error.message || 'Could not decline this request.',
+      });
+    } finally {
+      setConnectionActionId('');
+    }
   };
 
-  const handleNotificationClick = (item) => {
+  const handleNotificationClick = async (item) => {
+    const target = resolveNotificationTargetUrl(item.targetUrl, currentUser);
     if (!item.read) {
-      markNotificationAsRead(item.id);
+      try {
+        await markNotificationAsRead(item.id);
+      } catch (error) {
+        showToast({
+          type: 'error',
+          title: 'Could not update notification',
+          message: error.message,
+        });
+      }
     }
     setIsOpen(false);
-    navigate(item.targetUrl || '/');
+    navigate(target);
+  };
+
+  const handleToggleNotifications = () => {
+    const shouldOpen = !isOpen;
+    setIsOpen(shouldOpen);
+    if (shouldOpen) {
+      void loadNotifications(0);
+    }
+  };
+
+  const handleMarkRead = async (id) => {
+    try {
+      await markNotificationAsRead(id);
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not update notification',
+        message: error.message,
+      });
+    }
+  };
+
+  const handleMarkAll = async () => {
+    try {
+      await markAllNotificationsAsRead();
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not update notifications',
+        message: error.message,
+      });
+    }
+  };
+
+  const handleDelete = async (id) => {
+    try {
+      await deleteNotification(id);
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Could not delete notification',
+        message: error.message,
+      });
+    }
   };
 
   return (
@@ -133,7 +204,7 @@ export function NotificationBell({ variant = 'navbar' }) {
         className={
           variant === 'floating' ? 'floating-notif-trigger' : 'navbar-notif-trigger'
         }
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={isRequestsDropdown ? () => setIsOpen((prev) => !prev) : handleToggleNotifications}
         aria-expanded={isOpen}
         aria-controls={panelId}
         aria-label={
@@ -202,7 +273,23 @@ export function NotificationBell({ variant = 'navbar' }) {
             </div>
           </div>
 
-          {incomingRequests.length === 0 ? (
+          {connectionsError ? (
+            <div className="notif-empty-state" role="alert">
+              <strong>Connection requests could not be loaded</strong>
+              <p>{connectionsError}</p>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={loadConnections}
+              >
+                Retry
+              </button>
+            </div>
+          ) : connectionsLoading ? (
+            <div className="notif-empty-state" role="status">
+              Loading connection requests...
+            </div>
+          ) : incomingRequests.length === 0 ? (
             <div className="notif-empty-state">
               <span className="notif-empty-icon" aria-hidden="true">
                 🤝
@@ -242,6 +329,7 @@ export function NotificationBell({ variant = 'navbar' }) {
                       <button
                         type="button"
                         className="btn btn-primary btn-xs"
+                        disabled={Boolean(connectionActionId)}
                         onClick={() => handleAcceptRequest(req)}
                       >
                         Accept
@@ -249,6 +337,7 @@ export function NotificationBell({ variant = 'navbar' }) {
                       <button
                         type="button"
                         className="btn btn-outline btn-xs"
+                        disabled={Boolean(connectionActionId)}
                         onClick={() => handleDeclineRequest(req)}
                       >
                         Decline
@@ -271,22 +360,39 @@ export function NotificationBell({ variant = 'navbar' }) {
           <div className="notif-popover-header">
             <div className="notif-popover-title-row">
               <h2>Notifications</h2>
-              {unreadNotifsOnlyCount > 0 && (
-                <span className="notif-popover-count">{unreadNotifsOnlyCount} new</span>
+              {unreadCount > 0 && (
+                <span className="notif-popover-count">{unreadCount} new</span>
               )}
             </div>
-            {filteredNotifications.length > 0 && unreadNotifsOnlyCount > 0 && (
+            {notifications.length > 0 && unreadCount > 0 && (
               <button
                 type="button"
                 className="notif-mark-all-btn"
-                onClick={markAllNotificationsAsRead}
+                onClick={handleMarkAll}
               >
                 Mark all as read
               </button>
             )}
           </div>
 
-          {recentNotifications.length === 0 ? (
+          {error ? (
+            <div className="notif-empty-state" role="alert">
+              <strong>Notifications could not be loaded</strong>
+              <p>{error}</p>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => void loadNotifications(page)}
+                disabled={loading}
+              >
+                Retry
+              </button>
+            </div>
+          ) : loading ? (
+            <div className="notif-empty-state" role="status">
+              <strong>Loading notifications…</strong>
+            </div>
+          ) : recentNotifications.length === 0 ? (
             <div className="notif-empty-state">
               <span className="notif-empty-icon" aria-hidden="true">
                 🔔
@@ -294,19 +400,16 @@ export function NotificationBell({ variant = 'navbar' }) {
               <strong>You&apos;re all caught up</strong>
               <p>
                 {currentUser?.role === 'alumni'
-                  ? 'Messages, student project activity, and alumni updates will appear here.'
+                  ? 'Connection updates, project interactions, and campus announcements will appear here.'
                   : currentUser?.role === 'community'
-                  ? 'Join requests, event registrations, feedback, tasks, and community updates will appear here.'
-                  : 'Messages, project activity, hackathons, communities, and announcements will appear here.'}
+                  ? 'Membership requests and community updates will appear here.'
+                  : 'Connection updates, project activity, community decisions, and official announcements will appear here.'}
               </p>
             </div>
           ) : (
             <div className="notif-popover-list" role="list">
               {recentNotifications.map((item) => {
-                const meta = NOTIFICATION_TYPE_META[item.type] || {
-                  label: 'Update',
-                  icon: '🔔',
-                };
+                const meta = getNotificationTypeMeta(item.type);
                 return (
                   <div
                     key={item.id}
@@ -319,17 +422,7 @@ export function NotificationBell({ variant = 'navbar' }) {
                       onClick={() => handleNotificationClick(item)}
                     >
                       <div className="notif-item-avatar-wrap" aria-hidden="true">
-                        {item.actorAvatar ? (
-                          <img
-                            src={item.actorAvatar}
-                            alt=""
-                            width="36"
-                            height="36"
-                            className="notif-item-avatar"
-                          />
-                        ) : (
-                          <span className="notif-item-icon-badge">{meta.icon}</span>
-                        )}
+                        <span className="notif-item-icon-badge">{meta.icon}</span>
                         {!item.read && <span className="notif-unread-dot" />}
                       </div>
                       <div className="notif-item-body">
@@ -338,9 +431,12 @@ export function NotificationBell({ variant = 'navbar' }) {
                         </div>
                         <p className="notif-item-desc">{item.description}</p>
                         <div className="notif-item-meta">
-                          <span>{item.actorName}</span>
-                          <span aria-hidden="true">·</span>
-                          <time>{item.timestamp}</time>
+                          <span className="tag tag-xs">{meta.label}</span>
+                          <time dateTime={item.createdAt}>
+                            {Number.isNaN(Date.parse(item.createdAt))
+                              ? item.createdAt
+                              : new Date(item.createdAt).toLocaleString()}
+                          </time>
                         </div>
                       </div>
                     </button>
@@ -349,7 +445,7 @@ export function NotificationBell({ variant = 'navbar' }) {
                         <button
                           type="button"
                           className="notif-action-icon"
-                          onClick={() => markNotificationAsRead(item.id)}
+                          onClick={() => handleMarkRead(item.id)}
                           aria-label={`Mark "${item.title}" as read`}
                           title="Mark as read"
                         >
@@ -359,7 +455,7 @@ export function NotificationBell({ variant = 'navbar' }) {
                       <button
                         type="button"
                         className="notif-action-icon notif-action-delete"
-                        onClick={() => deleteNotification(item.id)}
+                        onClick={() => handleDelete(item.id)}
                         aria-label={`Delete notification "${item.title}"`}
                         title="Delete notification"
                       >

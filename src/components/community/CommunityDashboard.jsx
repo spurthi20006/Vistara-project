@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { PageMeta } from '../PageMeta';
 import { useAppData } from '../../context/AppDataContext';
 import { useToast } from '../../hooks/useToast';
+import * as feedService from '../../services/feedService';
 import { useCommunityDashboard } from '../../hooks/useCommunityDashboard';
-import { canManageCommunity } from '../../utils/communityRequests';
 import {
-  FEED_POST_TYPES,
   canUserPublishCommunityPost,
 } from '../../utils/announcementsFeed';
+import { SkeletonDetail } from '../Skeleton';
 import { OverviewSection, AnalyticsSection, ActivityLogSection } from './OverviewAndAnalytics';
 import { MembersSection, TasksSection } from './MembersAndTasks';
 import { AnnouncementsSection, DiscussionsSection } from './AnnouncementsAndDiscussions';
@@ -32,15 +32,6 @@ export function CommunityDashboard() {
   const { id: routeCommunityId } = useParams();
   const {
     currentUser,
-    communities,
-    students,
-    alumni,
-    communityUpdates,
-    updateManagedCommunityProfile,
-    addCommunityUpdate,
-    updateCommunityUpdate,
-    deleteCommunityUpdate,
-    togglePinFeedPost,
   } = useAppData();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -48,34 +39,12 @@ export function CommunityDashboard() {
   const activeSection =
     paramSection && VALID_DASHBOARD_SECTIONS.has(paramSection) ? paramSection : 'overview';
 
-  const managedCommunity = routeCommunityId
-    ? (communities || []).find((c) => c.id === routeCommunityId) || null
-    : (communities || []).find((c) => c.id === currentUser?.id) || currentUser;
-
-  const isAuthorizedManager = Boolean(
-    managedCommunity && canManageCommunity(managedCommunity, currentUser)
-  );
-
-  const handleSelectSection = (nextSection) => {
-    const next = new URLSearchParams(searchParams);
-    if (!nextSection || nextSection === 'overview') {
-      next.delete('section');
-    } else {
-      next.set('section', nextSection);
-    }
-    setSearchParams(next, { replace: true });
-  };
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
-  const [profileForm, setProfileForm] = useState({
-    name: managedCommunity?.name || '',
-    category: managedCommunity?.category || 'Engineering',
-    location: managedCommunity?.location || '',
-    meetingSchedule: managedCommunity?.meetingSchedule || '',
-    bio: managedCommunity?.description || managedCommunity?.bio || '',
-  });
-
   const {
     dashboardState,
+    isLoading,
+    error,
+    retry,
+    updateCommunityProfile,
     addMember,
     updateMember,
     removeMember,
@@ -96,16 +65,83 @@ export function CommunityDashboard() {
     deleteResource,
     saveMeeting,
     deleteMeeting,
-  } = useCommunityDashboard(managedCommunity, currentUser);
+  } = useCommunityDashboard(currentUser, currentUser);
+  const managedCommunity = dashboardState.community;
 
-  if (routeCommunityId && (!managedCommunity || !isAuthorizedManager)) {
-    return (
-      <Navigate
-        to={managedCommunity ? `/communities/${managedCommunity.id}` : '/communities'}
-        replace
-      />
-    );
-  }
+  const [communityFeedPosts, setCommunityFeedPosts] = useState([]);
+  const [communityFeedError, setCommunityFeedError] = useState('');
+  const refreshCommunityFeed = useCallback(async () => {
+    if (!managedCommunity?.id) {
+      setCommunityFeedPosts([]);
+      return;
+    }
+
+    setCommunityFeedError('');
+    try {
+      const page = await feedService.getFeed({ postType: 'COMMUNITY_POST', page: 0, size: 100 });
+      setCommunityFeedPosts(
+        (page?.content || [])
+          .filter((post) => post.communityId === managedCommunity.id)
+          .map((post) => feedService.mapPostResponseToUi(post, currentUser?.id))
+      );
+    } catch (err) {
+      setCommunityFeedPosts([]);
+      setCommunityFeedError(err?.message || 'Unable to load Community feed posts.');
+    }
+  }, [currentUser?.id, managedCommunity?.id]);
+
+  useEffect(() => {
+    refreshCommunityFeed();
+  }, [refreshCommunityFeed]);
+
+  const broadcastCommunityUpdate = async (post) => {
+    const saved = await feedService.createCommunityPost(post);
+    await refreshCommunityFeed();
+    return saved;
+  };
+  const updateCommunityFeedPost = async (postId, post) => {
+    const saved = await feedService.updatePost(postId, post);
+    await refreshCommunityFeed();
+    return saved;
+  };
+  const deleteCommunityFeedPost = async (postId) => {
+    await feedService.deletePost(postId);
+    await refreshCommunityFeed();
+  };
+  const toggleCommunityFeedPin = async (postId) => {
+    const updated = await feedService.togglePin(postId);
+    await refreshCommunityFeed();
+    return updated;
+  };
+
+  const handleSelectSection = (nextSection) => {
+    const next = new URLSearchParams(searchParams);
+    if (!nextSection || nextSection === 'overview') {
+      next.delete('section');
+    } else {
+      next.set('section', nextSection);
+    }
+    setSearchParams(next, { replace: true });
+  };
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    name: '',
+    category: '',
+    location: '',
+    meetingSchedule: '',
+    bio: '',
+  });
+
+  useEffect(() => {
+    if (!managedCommunity) return;
+    setProfileForm({
+      name: managedCommunity.name || '',
+      category: managedCommunity.category || '',
+      location: managedCommunity.location || '',
+      meetingSchedule: managedCommunity.meetingSchedule || '',
+      bio: managedCommunity.description || '',
+    });
+  }, [managedCommunity]);
 
   const navGroups = [
     {
@@ -153,7 +189,7 @@ export function CommunityDashboard() {
     },
   ];
 
-  const handleSaveCommunityProfile = (e) => {
+  const handleSaveCommunityProfile = async (e) => {
     e.preventDefault();
     if (profileForm.name.trim().length < 2) {
       showToast({
@@ -163,20 +199,76 @@ export function CommunityDashboard() {
       });
       return;
     }
-    updateManagedCommunityProfile(managedCommunity.id, {
-      name: profileForm.name.trim(),
-      category: profileForm.category.trim(),
-      location: profileForm.location.trim(),
-      meetingSchedule: profileForm.meetingSchedule.trim(),
-      bio: profileForm.bio.trim(),
-    });
-    setIsEditingProfile(false);
-    showToast({
-      type: 'success',
-      title: 'Community profile updated',
-      message: `Saved profile details for ${profileForm.name.trim()}.`,
-    });
+    try {
+      await updateCommunityProfile({
+        name: profileForm.name.trim(),
+        category: profileForm.category.trim(),
+        branchCode: managedCommunity.branchCode || null,
+        location: profileForm.location.trim() || null,
+        meetingSchedule: profileForm.meetingSchedule.trim() || null,
+        description: profileForm.bio.trim(),
+        purpose: managedCommunity.purpose || null,
+        proposedActivities: managedCommunity.proposedActivities || null,
+        logoUrl: managedCommunity.logo || null,
+        bannerUrl: managedCommunity.banner || null,
+        tags: managedCommunity.tags || [],
+      });
+      setIsEditingProfile(false);
+      showToast({
+        type: 'success',
+        title: 'Community profile updated',
+        message: `Saved profile details for ${profileForm.name.trim()}.`,
+      });
+    } catch (saveError) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save profile',
+        message: saveError?.message || 'Community profile changes could not be saved.',
+      });
+    }
   };
+
+  if (currentUser?.role !== 'community') {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (isLoading) {
+    return (
+      <>
+        <PageMeta title="Loading Community Dashboard" description="Loading your Community dashboard." />
+        <section className="page-section">
+          <div className="container">
+            <SkeletonDetail label="Loading Community Dashboard" />
+          </div>
+        </section>
+      </>
+    );
+  }
+
+  if (!managedCommunity && error) {
+    return (
+      <>
+        <PageMeta title="Community Dashboard Unavailable" description="Unable to load your Community dashboard." />
+        <section className="page-section">
+          <div className="container">
+            <div className="card detail-state-card" role="alert">
+              <h1>Unable to load Community Dashboard</h1>
+              <p className="card-muted">
+                {error || 'No Community is linked to this account.'}
+              </p>
+              <button type="button" className="btn btn-primary" onClick={retry}>
+                Try Again
+              </button>
+            </div>
+          </div>
+        </section>
+      </>
+    );
+  }
+
+  if (routeCommunityId && routeCommunityId !== managedCommunity.id) {
+    return <Navigate to="/profile" replace />;
+  }
 
   return (
     <>
@@ -200,19 +292,14 @@ export function CommunityDashboard() {
             />
             <div className="cdash-title-group">
               <span className="cdash-kicker">
-                {currentUser?.role === 'student'
-                  ? 'Authorized Community Manager Workspace'
-                  : 'Community Management Dashboard'}
+                Community Management Dashboard
               </span>
               <h1 className="cdash-title">{managedCommunity?.name || 'Campus Community'}</h1>
               <p className="cdash-subtitle">
                 {[
                   managedCommunity?.category,
                   managedCommunity?.location,
-                  managedCommunity?.email,
-                  currentUser?.role === 'student'
-                    ? `Acting Manager: ${currentUser.name}`
-                    : null,
+                  currentUser?.email,
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -234,7 +321,7 @@ export function CommunityDashboard() {
               onClick={() => {
                 setProfileForm({
                   name: managedCommunity?.name || '',
-                  category: managedCommunity?.category || 'Engineering',
+                  category: managedCommunity?.category || '',
                   location: managedCommunity?.location || '',
                   meetingSchedule: managedCommunity?.meetingSchedule || '',
                   bio: managedCommunity?.description || managedCommunity?.bio || '',
@@ -250,6 +337,15 @@ export function CommunityDashboard() {
 
       <section className="page-section">
         <div className="container cdash-shell">
+
+        {error && (
+          <div className="card detail-state-card" role="alert">
+            <p className="card-muted">{error}</p>
+            <button type="button" className="btn btn-outline btn-sm" onClick={retry}>
+              Retry
+            </button>
+          </div>
+        )}
 
         {isEditingProfile && (
           <form className="cdash-form-card" onSubmit={handleSaveCommunityProfile}>
@@ -359,8 +455,6 @@ export function CommunityDashboard() {
               <MembersSection
                 members={dashboardState.members}
                 joinRequests={dashboardState.joinRequests || []}
-                students={students}
-                alumni={alumni}
                 onAddMember={addMember}
                 onUpdateMember={updateMember}
                 onRemoveMember={removeMember}
@@ -372,18 +466,19 @@ export function CommunityDashboard() {
               <AnnouncementsSection
                 announcements={dashboardState.announcements}
                 communityUser={managedCommunity}
-                communityFeedPosts={(communityUpdates || []).filter(
-                  (u) => u.communityId === managedCommunity?.id
-                )}
-                canPublishFeed={canUserPublishCommunityPost(managedCommunity, currentUser)}
+                communityFeedPosts={communityFeedPosts}
+                communityFeedError={communityFeedError}
+                onRetryCommunityFeed={refreshCommunityFeed}
+                canPublishFeed={
+                  currentUser?.role === 'community' &&
+                  canUserPublishCommunityPost(managedCommunity, currentUser)
+                }
                 onSaveAnnouncement={saveAnnouncement}
                 onDeleteAnnouncement={deleteAnnouncement}
-                onBroadcastCommunityUpdate={addCommunityUpdate}
-                onUpdateCommunityUpdate={updateCommunityUpdate}
-                onDeleteCommunityUpdate={deleteCommunityUpdate}
-                onTogglePinCommunityPost={(postId) =>
-                  togglePinFeedPost({ postType: FEED_POST_TYPES.COMMUNITY_POST, postId })
-                }
+                onBroadcastCommunityUpdate={broadcastCommunityUpdate}
+                onUpdateCommunityUpdate={updateCommunityFeedPost}
+                onDeleteCommunityUpdate={deleteCommunityFeedPost}
+                onTogglePinCommunityPost={toggleCommunityFeedPin}
               />
             )}
             {activeSection === 'events' && (

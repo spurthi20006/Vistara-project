@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
+import * as feedService from '../services/feedService';
 import './AlumniPostInteractions.css';
 
 /**
  * Shared Like + Comment section rendered on every alumni post across HomePage, ProfileDetailPage, and MyProfilePage.
  */
-export function AlumniPostInteractions({ post, extraActions = null }) {
+export function AlumniPostInteractions({ post, extraActions = null, onChange = null }) {
   const {
     currentUser,
     likeAlumniPost,
@@ -26,18 +27,35 @@ export function AlumniPostInteractions({ post, extraActions = null }) {
   const likesCount = Number(post.likesCount || 0);
   const commentCount = comments.length;
 
-  const handleToggleLike = () => {
-    likeAlumniPost(postId);
+  const handleToggleLike = async () => {
+    try {
+      await feedService.toggleLike(postId);
+      if (onChange) await onChange();
+      else likeAlumniPost(postId);
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to update like',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
-  const handleSubmitComment = (event) => {
+  const handleSubmitComment = async (event) => {
     event.preventDefault();
     const trimmed = draft.trim();
     if (trimmed.length < 2) {
       setError('Write at least 2 characters before posting a comment.');
       return;
     }
-    addAlumniPostComment(postId, trimmed);
+    try {
+      await feedService.addComment(postId, trimmed);
+      if (onChange) await onChange();
+      else addAlumniPostComment(postId, trimmed);
+    } catch (err) {
+      setError(err?.message || 'Unable to post comment.');
+      return;
+    }
     setDraft('');
     setError('');
     setCommentsOpen(true);
@@ -49,8 +67,19 @@ export function AlumniPostInteractions({ post, extraActions = null }) {
     });
   };
 
-  const handleDeleteComment = (commentId) => {
-    deleteAlumniPostComment(postId, commentId);
+  const handleDeleteComment = async (commentId) => {
+    try {
+      await feedService.deleteComment(postId, commentId);
+      if (onChange) await onChange();
+      else deleteAlumniPostComment(postId, commentId);
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to delete comment',
+        message: err?.message || 'Please try again.',
+      });
+      return;
+    }
     showToast({
       type: 'info',
       title: 'Comment deleted',
@@ -63,19 +92,21 @@ export function AlumniPostInteractions({ post, extraActions = null }) {
     <div className="alumni-post-interactions">
       <div className="alumni-interactions-bar">
         <div className="alumni-interactions-left">
-          <button
-            type="button"
-            className={`btn btn-sm ${isLiked ? 'btn-primary' : 'btn-outline'}`}
-            onClick={handleToggleLike}
-            aria-pressed={isLiked}
-            aria-label={
-              isLiked
-                ? `Unlike post. Currently ${likesCount} likes.`
-                : `Like post. Currently ${likesCount} likes.`
-            }
-          >
-            {isLiked ? '❤️ Liked' : '🤍 Like'} ({likesCount})
-          </button>
+          {currentUser?.role !== 'admin' && (
+            <button
+              type="button"
+              className={`btn btn-sm ${isLiked ? 'btn-primary' : 'btn-outline'}`}
+              onClick={handleToggleLike}
+              aria-pressed={isLiked}
+              aria-label={
+                isLiked
+                  ? `Unlike post. Currently ${likesCount} likes.`
+                  : `Like post. Currently ${likesCount} likes.`
+              }
+            >
+              {isLiked ? '❤️ Liked' : '🤍 Like'} ({likesCount})
+            </button>
+          )}
           <button
             type="button"
             className={`btn btn-sm ${commentsOpen ? 'btn-secondary' : 'btn-outline'}`}

@@ -1,15 +1,20 @@
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { CopyButton } from '../components/CopyButton';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { ProfessionalLinksSection } from '../components/ProfessionalLinksSection';
 import { AlumniPostInteractions } from '../components/AlumniPostInteractions';
 import { PostHashtags } from '../components/AlumniPostTagPicker';
 import { AlumniVerificationBadge } from '../components/AlumniVerificationBadge';
+import { useAppData, getVisibilityBadgeLabel } from '../context/AppDataContext';
+import { useConnections } from '../context/ConnectionContext';
+import { useToast } from '../hooks/useToast';
 import {
-  useAppData,
-  canViewScopedPost,
-  getVisibilityBadgeLabel,
-} from '../context/AppDataContext';
+  getStudentProfileById,
+  getAlumniProfileById,
+} from '../services/profileService';
+import * as feedService from '../services/feedService';
 import { formatLastUpdated, isTeammateRequestActive } from '../utils/dateFormat';
 import './ProfileDetailPage.css';
 
@@ -17,9 +22,172 @@ export function ProfileDetailPage({ kind }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { alumni, students, currentUser, alumniPosts, peers } = useAppData();
+  const { currentUser } = useAppData();
+  const {
+    canManage: canManageConnections,
+    getConnectionState,
+    refreshConnectionStatus,
+    sendRequest,
+    acceptRequest,
+    removeConnection,
+  } = useConnections();
+  const { showToast } = useToast();
   const isCommunityViewer = currentUser?.role === 'community';
   const communityBackTarget = location.state?.from || '/profile?section=members';
+
+  const [person, setPerson] = useState(null);
+  const [status, setStatus] = useState('loading'); // 'loading' | 'loaded' | 'not-found' | 'error'
+  const [errorMessage, setErrorMessage] = useState('');
+  const [authorPosts, setAuthorPosts] = useState([]);
+  const [authorPostsError, setAuthorPostsError] = useState('');
+  const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
+  const [connectionStatusError, setConnectionStatusError] = useState('');
+  const [connectionStatusFor, setConnectionStatusFor] = useState('');
+  const [connectionActionLoading, setConnectionActionLoading] = useState(false);
+  const [confirmConnectionRemoval, setConfirmConnectionRemoval] = useState(false);
+
+  const loadProfile = useCallback(async () => {
+    if (!id) {
+      setPerson(null);
+      setStatus('not-found');
+      return;
+    }
+
+    setStatus('loading');
+    setErrorMessage('');
+
+    try {
+      const fetched =
+        kind === 'alumni'
+          ? await getAlumniProfileById(id)
+          : await getStudentProfileById(id);
+
+      if (!fetched) {
+        setPerson(null);
+        setStatus('not-found');
+        return;
+      }
+
+      setPerson(fetched);
+      setStatus('loaded');
+    } catch (err) {
+      setPerson(null);
+      if (err?.status === 404 || err?.status === 400) {
+        setStatus('not-found');
+      } else {
+        setStatus('error');
+        setErrorMessage(
+          err?.message || 'Unable to load this profile right now. Please try again.'
+        );
+      }
+    }
+  }, [id, kind]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (
+      !canManageConnections ||
+      !id ||
+      !currentUser?.id ||
+      id === currentUser.id
+    ) {
+      setConnectionStatusLoading(false);
+      setConnectionStatusError('');
+      setConnectionStatusFor('');
+      return undefined;
+    }
+
+    setConnectionStatusLoading(true);
+    setConnectionStatusError('');
+    setConnectionStatusFor('');
+    refreshConnectionStatus(id)
+      .then(() => {
+        if (!cancelled) setConnectionStatusFor(id);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setConnectionStatusError(
+            error.message || 'Could not load this connection status.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setConnectionStatusLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canManageConnections, currentUser?.id, id, refreshConnectionStatus]);
+
+  const handleConnectionAction = async (action) => {
+    if (!person) return;
+    setConnectionActionLoading(true);
+    try {
+      if (action === 'connect') {
+        await sendRequest(person.id);
+        showToast({
+          type: 'success',
+          title: 'Connection request sent',
+          message: `Connection request sent to ${person.name}.`,
+        });
+      } else if (action === 'accept') {
+        await acceptRequest(person.id);
+        showToast({
+          type: 'success',
+          title: 'Connection accepted',
+          message: `You are now connected with ${person.name}.`,
+        });
+      } else {
+        await removeConnection(person.id);
+        showToast({
+          type: 'info',
+          title: action === 'decline' ? 'Request declined' : 'Request cancelled',
+          message:
+            action === 'decline'
+              ? `The request from ${person.name} was declined.`
+              : `The request to ${person.name} was cancelled.`,
+        });
+        setConfirmConnectionRemoval(false);
+      }
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Connection update failed',
+        message: error.message || 'Could not update this connection.',
+      });
+    } finally {
+      setConnectionActionLoading(false);
+    }
+  };
+
+  const loadAuthorPosts = useCallback(async () => {
+    if (kind !== 'alumni' || !id) {
+      setAuthorPosts([]);
+      return;
+    }
+
+    setAuthorPostsError('');
+    try {
+      const page = await feedService.getFeed({ postType: 'ALUMNI_POST', page: 0, size: 100 });
+      setAuthorPosts(
+        (page?.content || [])
+          .filter((post) => post.authorUserId === id)
+          .map((post) => feedService.mapPostResponseToUi(post, currentUser?.id))
+      );
+    } catch (err) {
+      setAuthorPosts([]);
+      setAuthorPostsError(err?.message || "Unable to load this Alumni's posts.");
+    }
+  }, [currentUser?.id, id, kind]);
+
+  useEffect(() => {
+    loadAuthorPosts();
+  }, [loadAuthorPosts]);
 
   const handleCommunityBack = () => {
     if (window.history.state && window.history.state.idx > 0) {
@@ -29,14 +197,74 @@ export function ProfileDetailPage({ kind }) {
     }
   };
 
-  const records = kind === 'alumni' ? alumni : students;
-  const person = records.find((item) => item.id === id);
+  if (status === 'loading') {
+    return (
+      <section className="page-section">
+        <PageMeta
+          title={kind === 'alumni' ? 'Loading Alumni Profile' : 'Loading Student Profile'}
+          description="Loading member profile details."
+        />
+        <div className="container profile-detail-container">
+          <div className="card profile-panel" role="status" aria-label="Loading profile">
+            <span className="sr-only">Loading profile...</span>
+            <div className="profile-hero-header">
+              <div
+                className="skeleton-box"
+                style={{ width: '96px', height: '96px', borderRadius: '50%' }}
+                aria-hidden="true"
+              />
+              <div style={{ flex: 1, display: 'grid', gap: '0.6rem' }}>
+                <div className="skeleton-box" style={{ width: '42%', height: '24px' }} />
+                <div className="skeleton-box" style={{ width: '60%', height: '16px' }} />
+                <div className="skeleton-box" style={{ width: '30%', height: '16px' }} />
+              </div>
+            </div>
+            <div className="skeleton-box" style={{ width: '100%', height: '72px' }} />
+          </div>
+        </div>
+      </section>
+    );
+  }
 
-  const authorPosts = (alumniPosts || []).filter(
-    (p) => p.authorId === id || (person && p.author === person.name)
-  );
+  if (status === 'error') {
+    return (
+      <section className="page-section">
+        <PageMeta
+          title="Unable to Load Profile"
+          description="An error occurred while loading the requested profile."
+        />
+        <div className="container profile-detail-container">
+          <div className="card">
+            <h1>Could not load profile</h1>
+            <p className="card-muted">{errorMessage}</p>
+            <div className="card-actions-row">
+              <button type="button" className="btn btn-primary" onClick={loadProfile}>
+                Try Again
+              </button>
+              {isCommunityViewer ? (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={handleCommunityBack}
+                >
+                  &larr; Back
+                </button>
+              ) : (
+                <Link
+                  to={kind === 'alumni' ? '/alumni' : '/students'}
+                  className="btn btn-outline"
+                >
+                  Back to {kind === 'alumni' ? 'Alumni Directory' : 'Students Directory'}
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
-  if (!person) {
+  if (status === 'not-found' || !person) {
     return (
       <section className="page-section">
         <PageMeta
@@ -73,11 +301,21 @@ export function ProfileDetailPage({ kind }) {
     );
   }
 
+  const alumniHeadline = [
+    person.jobRole && person.company
+      ? `${person.jobRole} at ${person.company}`
+      : person.jobRole || person.company,
+    person.location,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const connectionStatusReady = connectionStatusFor === person.id;
+
   return (
     <section className="page-section">
       <PageMeta
         title={`${person.name} - ${kind === 'alumni' ? 'Alumni Profile' : 'Student Profile'}`}
-        description={person.bio}
+        description={person.bio || `${person.name} on Vistara`}
       />
       <div className="container profile-detail-container">
         <div className="page-header-row no-print">
@@ -102,6 +340,91 @@ export function ProfileDetailPage({ kind }) {
               Message {person.name.split(' ')[0]}
             </Link>
           )}
+          {canManageConnections && person.id !== currentUser?.id && (
+            <div className="card-actions-row" aria-label="Connection actions">
+              {connectionStatusError ? (
+                <span role="alert" className="card-muted">
+                  {connectionStatusError}
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      setConnectionStatusLoading(true);
+                      setConnectionStatusError('');
+                      refreshConnectionStatus(person.id)
+                        .then(() => setConnectionStatusFor(person.id))
+                        .catch((error) =>
+                          setConnectionStatusError(
+                            error.message || 'Could not load this connection status.'
+                          )
+                        )
+                        .finally(() => setConnectionStatusLoading(false));
+                    }}
+                  >
+                    Retry
+                  </button>
+                </span>
+              ) : (
+                <>
+                  {getConnectionState(person.id) === 'NONE' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!connectionStatusReady || connectionStatusLoading || connectionActionLoading}
+                      onClick={() => handleConnectionAction('connect')}
+                    >
+                      Connect
+                    </button>
+                  )}
+                  {getConnectionState(person.id) === 'PENDING' && (
+                    <>
+                      <button type="button" className="btn btn-secondary btn-sm" disabled>
+                        Requested
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={!connectionStatusReady || connectionStatusLoading || connectionActionLoading}
+                        onClick={() => handleConnectionAction('cancel')}
+                      >
+                        Cancel request
+                      </button>
+                    </>
+                  )}
+                  {getConnectionState(person.id) === 'INCOMING' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={!connectionStatusReady || connectionStatusLoading || connectionActionLoading}
+                        onClick={() => handleConnectionAction('accept')}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={!connectionStatusReady || connectionStatusLoading || connectionActionLoading}
+                        onClick={() => handleConnectionAction('decline')}
+                      >
+                        Decline
+                      </button>
+                    </>
+                  )}
+                  {getConnectionState(person.id) === 'CONNECTED' && (
+                    <button
+                      type="button"
+                      className="btn btn-peer-connected btn-sm"
+                      disabled={!connectionStatusReady || connectionStatusLoading || connectionActionLoading}
+                      onClick={() => setConfirmConnectionRemoval(true)}
+                    >
+                      Remove connection
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <article className="card profile-panel">
@@ -112,43 +435,59 @@ export function ProfileDetailPage({ kind }) {
               width="96"
               height="96"
               className="profile-detail-avatar"
+              onError={(e) => {
+                e.currentTarget.src =
+                  kind === 'alumni' ? '/images/avatar-1.webp' : '/images/avatar-5.webp';
+              }}
             />
             <div className="profile-hero-info">
               <div className="detail-badges-row">
-                <span className="tag">{kind === 'alumni' ? `Alumni · Class of ${person.graduationYear}` : person.year}</span>
+                <span className="tag">
+                  {kind === 'alumni'
+                    ? person.graduationYear
+                      ? `Alumni · Class of ${person.graduationYear}`
+                      : 'Alumni'
+                    : person.year || 'Student'}
+                </span>
                 {kind === 'alumni' && <AlumniVerificationBadge record={person} showNonApproved />}
               </div>
               <h1 className="profile-detail-name">{person.name}</h1>
               <p className="profile-detail-sub">
-                {kind === 'alumni'
-                  ? `${person.role} at ${person.company} · ${person.location}`
-                  : person.department}
+                {kind === 'alumni' ? alumniHeadline || person.department : person.department}
               </p>
-              {kind === 'alumni' && <p className="profile-batch">{person.department}</p>}
+              {kind === 'alumni' && person.department && (
+                <p className="profile-batch">{person.department}</p>
+              )}
             </div>
           </header>
 
-          <section aria-labelledby="bio-heading">
-            <h2 id="bio-heading" className="section-subheading">
-              Overview
-            </h2>
-            <p className="card-muted">{person.bio}</p>
-          </section>
+          {person.bio && (
+            <section aria-labelledby="bio-heading">
+              <h2 id="bio-heading" className="section-subheading">
+                Overview
+              </h2>
+              <p className="card-muted">{person.bio}</p>
+            </section>
+          )}
 
-          <section aria-labelledby="skills-heading">
-            <h2 id="skills-heading" className="section-subheading">
-              Skills &amp; Focus Areas
-            </h2>
-            <div className="tag-list skill-pills-display">
-              {person.skills.map((skill) => (
-                <span key={skill} className="skill-dark-pill">
-                  <span className="skill-pill-text">{skill}</span>
-                </span>
-              ))}
-            </div>
-          </section>
+          {Array.isArray(person.skills) && person.skills.length > 0 && (
+            <section aria-labelledby="skills-heading">
+              <h2 id="skills-heading" className="section-subheading">
+                Skills &amp; Focus Areas
+              </h2>
+              <div className="tag-list skill-pills-display">
+                {person.skills.map((skill) => (
+                  <span key={skill} className="skill-dark-pill">
+                    <span className="skill-pill-text">{skill}</span>
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
 
-          {kind === 'alumni' && person.mentorshipTopics && (
+          {kind === 'alumni' &&
+            Array.isArray(person.mentorshipTopics) &&
+            person.mentorshipTopics.length > 0 && (
             <section aria-labelledby="mentorship-heading">
               <h2 id="mentorship-heading" className="section-subheading">
                 Mentorship Topics
@@ -161,7 +500,9 @@ export function ProfileDetailPage({ kind }) {
             </section>
           )}
 
-          {kind === 'student' && person.interests && (
+          {kind === 'student' &&
+            Array.isArray(person.interests) &&
+            person.interests.length > 0 && (
             <section aria-labelledby="interests-heading">
               <h2 id="interests-heading" className="section-subheading">
                 Research &amp; Project Interests
@@ -176,15 +517,7 @@ export function ProfileDetailPage({ kind }) {
 
           {kind === 'student' &&
             currentUser?.role !== 'alumni' &&
-            isTeammateRequestActive(person) &&
-            canViewScopedPost({
-              visibility: person.teammateVisibility,
-              targetDepartments: person.teammateDepartments,
-              ownerId: person.id,
-              currentUser,
-              peers,
-              students,
-            }) && (
+            isTeammateRequestActive(person) && (
             <section aria-labelledby="hackathon-status-heading">
               <h2 id="hackathon-status-heading" className="section-subheading">
                 Looking for Teammates
@@ -202,10 +535,12 @@ export function ProfileDetailPage({ kind }) {
                       )}
                     </span>
                   </div>
-                  <p>
-                    Domain:{' '}
-                    <strong>{person.preferredTrack || 'Campus Sustainability'}</strong>
-                  </p>
+                  {person.preferredTrack && (
+                    <p>
+                      Domain:{' '}
+                      <strong>{person.preferredTrack}</strong>
+                    </p>
+                  )}
                   {person.teammateNote && (
                     <p className="card-muted">{person.teammateNote}</p>
                   )}
@@ -288,11 +623,19 @@ export function ProfileDetailPage({ kind }) {
           )}
 
           {/* Alumni Published Posts */}
-          {kind === 'alumni' && authorPosts.length > 0 && (
+          {kind === 'alumni' && (authorPostsError || authorPosts.length > 0) && (
             <section aria-labelledby="alumni-posts-heading">
               <h2 id="alumni-posts-heading" className="section-subheading">
                 Published Announcements &amp; Guidance ({authorPosts.length})
               </h2>
+              {authorPostsError && (
+                <div className="card-muted" role="alert">
+                  <p>{authorPostsError}</p>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={loadAuthorPosts}>
+                    Retry
+                  </button>
+                </div>
+              )}
               <div className="profile-author-posts-grid">
                 {authorPosts.map((post) => (
                   <div key={post.id} className="profile-post-card">
@@ -357,6 +700,7 @@ export function ProfileDetailPage({ kind }) {
                     )}
                     <AlumniPostInteractions
                       post={post}
+                      onChange={loadAuthorPosts}
                       extraActions={
                         post.linkUrl ? (
                           <a
@@ -380,7 +724,7 @@ export function ProfileDetailPage({ kind }) {
             profile={person}
             isOwner={Boolean(currentUser && currentUser.id === person.id)}
             allowEdit={false}
-            showResume={kind === 'student'}
+            showResume={kind === 'student' && Boolean(person.resumeUrl)}
           />
 
           {person.email && (
@@ -404,6 +748,20 @@ export function ProfileDetailPage({ kind }) {
           </footer>
         </article>
       </div>
+      <ConfirmModal
+        isOpen={confirmConnectionRemoval}
+        title="Remove connection?"
+        message={
+          person
+            ? `Are you sure you want to remove ${person.name} from your connections?`
+            : ''
+        }
+        confirmLabel="Remove Connection"
+        cancelLabel="Keep Connection"
+        variant="danger"
+        onConfirm={() => handleConnectionAction('remove')}
+        onCancel={() => setConfirmConnectionRemoval(false)}
+      />
     </section>
   );
 }

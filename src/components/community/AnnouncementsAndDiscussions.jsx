@@ -1,10 +1,22 @@
 import { useState, useMemo } from 'react';
 import { useToast } from '../../hooks/useToast';
 
+function externalHttpUrl(value) {
+  const url = String(value || '').trim();
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
+function externalAttachment(attachment) {
+  const url = externalHttpUrl(attachment?.url);
+  return url ? { ...attachment, url } : null;
+}
+
 export function AnnouncementsSection({
   announcements = [],
   communityUser,
   communityFeedPosts = [],
+  communityFeedError = '',
+  onRetryCommunityFeed,
   canPublishFeed = true,
   onSaveAnnouncement,
   onDeleteAnnouncement,
@@ -63,34 +75,7 @@ export function AnnouncementsSection({
     setShowForm(false);
   };
 
-  const handlePhotoUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setForm((prev) => ({ ...prev, photoUrl: ev.target?.result || '' }));
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const sizeStr =
-      file.size > 1024 * 1024
-        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setForm((prev) => ({
-        ...prev,
-        fileAttachment: { name: file.name, size: sizeStr, url: ev.target?.result || '' },
-      }));
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (form.title.trim().length < 3 || form.content.trim().length < 10) {
       showToast({
@@ -119,13 +104,13 @@ export function AnnouncementsSection({
 
     try {
       if (editingFeedId && !editingId && onUpdateCommunityUpdate) {
-        onUpdateCommunityUpdate(editingFeedId, {
+        await onUpdateCommunityUpdate(editingFeedId, {
           title: form.title.trim(),
           content: form.content.trim(),
           schedule: form.scheduledFor || 'Published Notice',
-          linkUrl: form.linkUrl,
-          photoUrl: form.photoUrl,
-          fileAttachment: form.fileAttachment,
+          linkUrl: externalHttpUrl(form.linkUrl),
+          photoUrl: externalHttpUrl(form.photoUrl),
+          fileAttachment: externalAttachment(form.fileAttachment),
           isPinned: Boolean(form.pinned),
         });
         showToast({
@@ -137,39 +122,34 @@ export function AnnouncementsSection({
         return;
       }
 
-      const generatedFeedId =
-        !editingId && form.status === 'Published' ? `cupd-${Date.now()}` : null;
       const existingAnn = editingId ? announcements.find((a) => a.id === editingId) : null;
-      const syncedFeedId = generatedFeedId || existingAnn?.feedPostId || null;
-
-      onSaveAnnouncement({ ...form, feedPostId: syncedFeedId }, editingId);
-
-      if (!editingId && form.status === 'Published' && onBroadcastCommunityUpdate) {
-        onBroadcastCommunityUpdate({
-          id: generatedFeedId,
+      let syncedFeedId = existingAnn?.feedPostId || null;
+      const feedPost = {
           communityId: communityUser?.id,
           communityName: communityUser?.name,
           category: communityUser?.category || 'Engineering',
           title: form.title.trim(),
           content: form.content.trim(),
           schedule: form.scheduledFor || 'Published Notice',
-          linkUrl: form.linkUrl,
-          photoUrl: form.photoUrl,
-          fileAttachment: form.fileAttachment,
+          linkUrl: externalHttpUrl(form.linkUrl),
+          photoUrl: externalHttpUrl(form.photoUrl),
+          fileAttachment: externalAttachment(form.fileAttachment),
           isPinned: Boolean(form.pinned),
-        });
+      };
+
+      if (!editingId && form.status === 'Published' && onBroadcastCommunityUpdate) {
+        const created = await onBroadcastCommunityUpdate(feedPost);
+        syncedFeedId = created?.id || null;
       } else if (editingId && syncedFeedId && onUpdateCommunityUpdate) {
-        onUpdateCommunityUpdate(syncedFeedId, {
-          title: form.title.trim(),
-          content: form.content.trim(),
-          schedule: form.scheduledFor || 'Published Notice',
-          linkUrl: form.linkUrl,
-          photoUrl: form.photoUrl,
-          fileAttachment: form.fileAttachment,
-          isPinned: Boolean(form.pinned),
-        });
+        if (form.status === 'Published') {
+          await onUpdateCommunityUpdate(syncedFeedId, feedPost);
+        } else if (onDeleteCommunityUpdate) {
+          await onDeleteCommunityUpdate(syncedFeedId);
+          syncedFeedId = null;
+        }
       }
 
+      await onSaveAnnouncement({ ...form, feedPostId: syncedFeedId }, editingId);
       showToast({
         type: 'success',
         title: editingId ? 'Announcement updated' : `Announcement ${form.status.toLowerCase()}`,
@@ -195,6 +175,14 @@ export function AnnouncementsSection({
             <strong>{communityUser?.name || 'this community'}</strong>.
           </p>
         </div>
+        {communityFeedError && (
+          <div className="card-muted" role="alert">
+            <p>{communityFeedError}</p>
+            <button type="button" className="btn btn-outline btn-sm" onClick={onRetryCommunityFeed}>
+              Retry feed
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="btn btn-primary btn-sm"
@@ -320,20 +308,38 @@ export function AnnouncementsSection({
               required
             />
           </div>
-          <div className="cdash-actions-row" style={{ flexWrap: 'wrap' }}>
-            <label className="btn btn-outline btn-sm">
-              <span>📷 Attach Image</span>
-              <input type="file" accept="image/*" className="sr-only" onChange={handlePhotoUpload} />
-            </label>
-            <label className="btn btn-outline btn-sm">
-              <span>📎 Attach File</span>
+          <div className="cdash-form-grid">
+            <div className="form-field">
+              <label htmlFor="ann-photo-url" className="form-label">External Image URL (Optional)</label>
               <input
-                type="file"
-                accept=".pdf,.doc,.docx,.zip,.ppt,.pptx,.txt"
-                className="sr-only"
-                onChange={handleFileUpload}
+                id="ann-photo-url"
+                type="url"
+                className="form-input"
+                value={form.photoUrl}
+                onChange={(e) => setForm({ ...form, photoUrl: e.target.value })}
+                placeholder="https://..."
               />
-            </label>
+            </div>
+            <div className="form-field">
+              <label htmlFor="ann-file-url" className="form-label">External File URL (Optional)</label>
+              <input
+                id="ann-file-url"
+                type="url"
+                className="form-input"
+                value={form.fileAttachment?.url || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    fileAttachment: e.target.value
+                      ? { name: 'External file', size: 'External link', url: e.target.value }
+                      : null,
+                  })
+                }
+                placeholder="https://..."
+              />
+            </div>
+          </div>
+          <div className="cdash-actions-row" style={{ flexWrap: 'wrap' }}>
             {form.photoUrl && (
               <button
                 type="button"
@@ -349,7 +355,7 @@ export function AnnouncementsSection({
                 className="btn btn-outline btn-sm"
                 onClick={() => setForm((p) => ({ ...p, fileAttachment: null }))}
               >
-                Remove {form.fileAttachment.name}
+                Remove File URL
               </button>
             )}
           </div>
@@ -403,13 +409,21 @@ export function AnnouncementsSection({
                         type="button"
                         className="btn btn-outline btn-sm"
                         disabled={!canPublishFeed}
-                        onClick={() => {
-                          const updated = onTogglePinCommunityPost(post.id);
+                        onClick={async () => {
+                          try {
+                            const updated = await onTogglePinCommunityPost(post.id);
                           showToast({
                             type: 'success',
-                            title: updated?.isPinned ? 'Community post pinned' : 'Community post unpinned',
+                            title: updated?.pinned ? 'Community post pinned' : 'Community post unpinned',
                             message: `"${post.title}" pin status updated.`,
                           });
+                          } catch (err) {
+                            showToast({
+                              type: 'error',
+                              title: 'Unable to update pin',
+                              message: err?.message || 'Please try again.',
+                            });
+                          }
                         }}
                       >
                         {post.isPinned ? 'Unpin' : '📌 Pin'}
@@ -429,9 +443,9 @@ export function AnnouncementsSection({
                             audience: 'All Members',
                             status: 'Published',
                             scheduledFor: post.schedule || '',
-                            linkUrl: post.linkUrl || '',
-                            photoUrl: post.photoUrl || '',
-                            fileAttachment: post.fileAttachment || null,
+                            linkUrl: externalHttpUrl(post.linkUrl),
+                            photoUrl: externalHttpUrl(post.photoUrl),
+                            fileAttachment: externalAttachment(post.fileAttachment),
                             pinned: Boolean(post.isPinned),
                           });
                           setShowForm(true);
@@ -445,13 +459,21 @@ export function AnnouncementsSection({
                         type="button"
                         className="btn btn-danger btn-sm"
                         disabled={!canPublishFeed}
-                        onClick={() => {
-                          onDeleteCommunityUpdate(post.id);
+                        onClick={async () => {
+                          try {
+                            await onDeleteCommunityUpdate(post.id);
                           showToast({
                             type: 'info',
                             title: 'Community post deleted',
                             message: `Removed "${post.title}" from the Home Feed.`,
                           });
+                          } catch (err) {
+                            showToast({
+                              type: 'error',
+                              title: 'Unable to delete post',
+                              message: err?.message || 'Please try again.',
+                            });
+                          }
                         }}
                       >
                         Delete
@@ -522,9 +544,9 @@ export function AnnouncementsSection({
                           audience: ann.audience,
                           status: ann.status,
                           scheduledFor: ann.scheduledFor || '',
-                          linkUrl: ann.linkUrl || '',
-                          photoUrl: ann.photoUrl || '',
-                          fileAttachment: ann.fileAttachment || null,
+                          linkUrl: externalHttpUrl(ann.linkUrl),
+                          photoUrl: externalHttpUrl(ann.photoUrl),
+                          fileAttachment: externalAttachment(ann.fileAttachment),
                           pinned: Boolean(ann.pinned),
                         });
                         setEditingId(ann.id);
@@ -536,20 +558,24 @@ export function AnnouncementsSection({
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
-                      onClick={() => {
-                        onDeleteAnnouncement(ann);
-                        if (ann.feedPostId && onDeleteCommunityUpdate) {
-                          try {
-                            onDeleteCommunityUpdate(ann.feedPostId);
-                          } catch {
-                            // Ignore if already deleted
+                      onClick={async () => {
+                        try {
+                          await onDeleteAnnouncement(ann);
+                          if (ann.feedPostId && onDeleteCommunityUpdate) {
+                            await onDeleteCommunityUpdate(ann.feedPostId);
                           }
+                          showToast({
+                            type: 'info',
+                            title: 'Announcement deleted',
+                            message: `Removed "${ann.title}".`,
+                          });
+                        } catch (err) {
+                          showToast({
+                            type: 'error',
+                            title: 'Unable to delete announcement',
+                            message: err?.message || 'Please try again.',
+                          });
                         }
-                        showToast({
-                          type: 'info',
-                          title: 'Announcement deleted',
-                          message: `Removed "${ann.title}".`,
-                        });
                       }}
                     >
                       Delete
@@ -572,8 +598,6 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
   const [replyDrafts, setReplyDrafts] = useState({});
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
-    author: '',
-    authorRole: 'Community Member',
     type: 'Query',
     subject: '',
     message: '',
@@ -587,7 +611,7 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
     });
   }, [discussions, typeFilter, statusFilter]);
 
-  const handleLogDiscussion = (e) => {
+  const handleLogDiscussion = async (e) => {
     e.preventDefault();
     if (form.subject.trim().length < 3 || form.message.trim().length < 5) {
       showToast({
@@ -597,14 +621,22 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
       });
       return;
     }
-    onAddDiscussion(form);
-    setForm({ author: '', authorRole: 'Community Member', type: 'Query', subject: '', message: '' });
-    setShowForm(false);
-    showToast({
-      type: 'success',
-      title: 'Entry added',
-      message: 'Discussion / feedback item recorded.',
-    });
+    try {
+      await onAddDiscussion(form);
+      setForm({ type: 'Query', subject: '', message: '' });
+      setShowForm(false);
+      showToast({
+        type: 'success',
+        title: 'Entry added',
+        message: 'Discussion / feedback item recorded.',
+      });
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to save discussion',
+        message: err?.message || 'Please try again.',
+      });
+    }
   };
 
   return (
@@ -629,17 +661,6 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
         <form className="cdash-form-card" onSubmit={handleLogDiscussion}>
           <h3>Log Community Query or Feedback</h3>
           <div className="cdash-form-grid">
-            <div className="form-field">
-              <label htmlFor="disc-author" className="form-label">Submitted By</label>
-              <input
-                id="disc-author"
-                type="text"
-                className="form-input"
-                value={form.author}
-                onChange={(e) => setForm({ ...form, author: e.target.value })}
-                placeholder="Member name"
-              />
-            </div>
             <div className="form-field">
               <label htmlFor="disc-type" className="form-label">Category</label>
               <select
@@ -727,13 +748,21 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
                     className="form-select cdash-inline-select"
                     value={item.status}
                     aria-label={`Status for ${item.subject}`}
-                    onChange={(e) => {
-                      onUpdateDiscussion(item, { status: e.target.value });
-                      showToast({
-                        type: 'success',
-                        title: 'Status updated',
-                        message: `Marked "${item.subject}" as ${e.target.value}.`,
-                      });
+                    onChange={async (e) => {
+                      try {
+                        await onUpdateDiscussion(item, { status: e.target.value });
+                        showToast({
+                          type: 'success',
+                          title: 'Status updated',
+                          message: `Marked "${item.subject}" as ${e.target.value}.`,
+                        });
+                      } catch (err) {
+                        showToast({
+                          type: 'error',
+                          title: 'Unable to update discussion',
+                          message: err?.message || 'Please try again.',
+                        });
+                      }
                     }}
                   >
                     <option value="Open">Open</option>
@@ -765,15 +794,23 @@ export function DiscussionsSection({ discussions = [], onAddDiscussion, onUpdate
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    onClick={() => {
+                    onClick={async () => {
                       const text = (replyDrafts[item.id] ?? item.reply ?? '').trim();
                       if (!text) return;
-                      onUpdateDiscussion(item, { reply: text, status: 'Resolved' });
-                      showToast({
-                        type: 'success',
-                        title: 'Response posted',
-                        message: `Replied and marked "${item.subject}" as Resolved.`,
-                      });
+                      try {
+                        await onUpdateDiscussion(item, { reply: text, status: 'Resolved' });
+                        showToast({
+                          type: 'success',
+                          title: 'Response posted',
+                          message: `Replied and marked "${item.subject}" as Resolved.`,
+                        });
+                      } catch (err) {
+                        showToast({
+                          type: 'error',
+                          title: 'Unable to post response',
+                          message: err?.message || 'Please try again.',
+                        });
+                      }
                     }}
                   >
                     Send Reply &amp; Resolve

@@ -36,7 +36,7 @@ export function CommunityRequestDetailModal({
       currentUser.email.toLowerCase() === request.requesterEmail.toLowerCase());
 
   const hasImageLogo =
-    Boolean(request.logo) && /^(\/|https?:|data:image\/)/i.test(request.logo);
+    Boolean(request.logo) && /^(\/|https?:)/i.test(request.logo);
 
   return (
     <div
@@ -212,8 +212,9 @@ export function CommunityRequestDetailModal({
         </div>
 
         <div className="um-notice-box" role="note">
-          <strong>Credential Privacy:</strong> Dedicated community account credentials submitted with
-          this request are hashed and never displayed or exposed in administrator views.
+          <strong>Credential Privacy:</strong> The submitted password is handled by the backend to
+          provision a separate Supabase Auth identity. It is not stored in Vistara PostgreSQL or
+          returned in request details.
         </div>
 
         <div className="modal-actions">

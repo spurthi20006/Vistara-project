@@ -1,181 +1,160 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { SkeletonCard } from '../components/Skeleton';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { useAppData } from '../context/AppDataContext';
+import { useConnections } from '../context/ConnectionContext';
 import { useToast } from '../hooks/useToast';
-import {
-  normalizeHttpUrl,
-  validateProfessionalLinkSet,
-} from '../utils/professionalLinks';
-import { CAMPUS_BRANCHES, TOTAL_CAMPUS_BRANCHES, matchesBranch } from '../data/mockData';
+import { getBranches } from '../services/profileService';
+import { userDiscoveryService } from '../services/userDiscoveryService';
 import './DirectoryPages.css';
 import './ProfileDetailPage.css';
 
+const PAGE_SIZE = 12;
+const INITIAL_FILTERS = {
+  search: '',
+  branchCode: '',
+  academicYear: '',
+  skill: '',
+  verificationStatus: '',
+};
+
 export function StudentsPage() {
+  const { currentUser } = useAppData();
   const {
-    students,
-    currentUser,
-    peers,
-    sendPeerRequest,
-    acceptConnectionRequest,
-    removePeer,
-    addStudent,
-  } = useAppData();
+    canManage,
+    loading: connectionsLoading,
+    error: connectionsError,
+    peerStates,
+    loadConnections,
+    sendRequest,
+    acceptRequest,
+    removeConnection,
+  } = useConnections();
   const { showToast } = useToast();
-  const navigate = useNavigate();
-  const [yearFilter, setYearFilter] = useState('All');
-  const [departmentFilter, setDepartmentFilter] = useState('All');
-  const [searchTerm, setSearchTerm] = useState('');
+  const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [page, setPage] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
+  const [directory, setDirectory] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [branches, setBranches] = useState([]);
+  const [branchesError, setBranchesError] = useState('');
   const [pendingRemove, setPendingRemove] = useState(null);
+  const [mutatingUserId, setMutatingUserId] = useState('');
 
-  // Add Student Profile Modal State
-  const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
-  const [newStudentForm, setNewStudentForm] = useState({
-    name: '',
-    department: 'Computer Science & Engineering',
-    year: '1st Year B.E',
-    usn: '',
-    skillsText: 'java, spring boot, redis',
-    linkedinUrl: '',
-    githubUrl: '',
-    portfolioUrl: '',
-    bio: '',
-  });
-
-  const handleCreateStudent = (e) => {
-    e.preventDefault();
-    if (!newStudentForm.name.trim()) {
-      showToast({ type: 'error', title: 'Missing Name', message: 'Please enter student full name.' });
-      return;
+  const loadBranches = useCallback(async () => {
+    setBranchesError('');
+    try {
+      setBranches(await getBranches());
+    } catch (loadError) {
+      setBranchesError(loadError.message || 'Could not load branch options.');
     }
-    const linkErr = validateProfessionalLinkSet(newStudentForm);
-    if (linkErr) {
-      showToast({ type: 'error', title: linkErr.title, message: linkErr.message });
-      return;
-    }
-    const skills = newStudentForm.skillsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const created = addStudent({
-      name: newStudentForm.name.trim(),
-      department: newStudentForm.department,
-      year: newStudentForm.year,
-      usn: newStudentForm.usn.trim(),
-      skills: skills.length > 0 ? skills : ['java', 'spring boot', 'redis'],
-      linkedinUrl: normalizeHttpUrl(newStudentForm.linkedinUrl),
-      githubUrl: normalizeHttpUrl(newStudentForm.githubUrl),
-      portfolioUrl: normalizeHttpUrl(newStudentForm.portfolioUrl),
-      bio: newStudentForm.bio.trim() || 'Engineering student active in campus technical societies.',
-    });
-
-    showToast({
-      type: 'success',
-      title: 'Student Profile Added!',
-      message: `${created.name} is now listed in the student directory.`,
-    });
-
-    setNewStudentForm({
-      name: '',
-      department: 'Computer Science & Engineering',
-      year: '1st Year B.E',
-      usn: '',
-      skillsText: 'java, spring boot, redis',
-      linkedinUrl: '',
-      githubUrl: '',
-      portfolioUrl: '',
-      bio: '',
-    });
-    setIsAddStudentOpen(false);
-  };
+  }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setIsLoading(false), 380);
-    return () => window.clearTimeout(timer);
-  }, []);
+    void loadBranches();
+  }, [loadBranches]);
 
-  const years = useMemo(() => {
-    return ['All', '1st Year B.E', '2nd Year B.E', '3rd Year B.E', '4th Year B.E'];
-  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoading(true);
+    setError('');
 
-  const filteredStudents = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return students.filter((student) => {
-      if (currentUser?.id && student.id === currentUser.id) return false;
-      const studentYearNorm = (student.year || '').replace('B.Tech', 'B.E').replace('B.Des', 'B.E');
-      const matchesYear = yearFilter === 'All' || student.year === yearFilter || studentYearNorm === yearFilter;
-      const matchesDept = matchesBranch(student.department, departmentFilter);
-      const matchesQuery =
-        !q ||
-        `${student.name} ${student.department} ${student.skills.join(' ')} ${student.interests.join(' ')}`
-          .toLowerCase()
-          .includes(q);
-      return matchesYear && matchesDept && matchesQuery;
-    });
-  }, [students, yearFilter, departmentFilter, searchTerm, currentUser?.id]);
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await userDiscoveryService.listStudents(currentUser.role, {
+          search: filters.search.trim() || undefined,
+          branchCode: filters.branchCode || undefined,
+          academicYear: filters.academicYear || undefined,
+          skill: filters.skill.trim() || undefined,
+          verificationStatus: filters.verificationStatus || undefined,
+          page,
+          size: PAGE_SIZE,
+        });
+        if (!cancelled) setDirectory(result);
+      } catch (loadError) {
+        if (!cancelled) setError(loadError.message || 'Could not load student profiles.');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    }, 200);
 
-  const handlePeerClick = (student) => {
-    if (!currentUser) {
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentUser.role, filters, page, retryCount]);
+
+  const updateFilter = (key, value) => {
+    setFilters((current) => ({ ...current, [key]: value }));
+    setPage(0);
+  };
+
+  const handleConnectionAction = async (student, action) => {
+    setMutatingUserId(student.id);
+    try {
+      if (action === 'connect') {
+        await sendRequest(student.id);
+        showToast({
+          type: 'success',
+          title: 'Connection request sent',
+          message: `Connection request sent to ${student.name}.`,
+        });
+      } else if (action === 'accept') {
+        await acceptRequest(student.id);
+        showToast({
+          type: 'success',
+          title: 'Connection accepted',
+          message: `You are now connected with ${student.name}.`,
+        });
+      } else {
+        await removeConnection(student.id);
+        showToast({
+          type: 'info',
+          title: action === 'decline' ? 'Request declined' : 'Request cancelled',
+          message:
+            action === 'decline'
+              ? `The request from ${student.name} was declined.`
+              : `The request to ${student.name} was cancelled.`,
+        });
+      }
+    } catch (actionError) {
+      showToast({
+        type: 'error',
+        title: 'Connection update failed',
+        message: actionError.message || 'Could not update this connection.',
+      });
+    } finally {
+      setMutatingUserId('');
+    }
+  };
+
+  const handleConfirmRemove = async () => {
+    if (!pendingRemove) return;
+    const student = pendingRemove;
+    setMutatingUserId(student.id);
+    try {
+      await removeConnection(student.id);
       showToast({
         type: 'info',
-        title: 'Sign in required',
-        message: 'Please sign in to connect with campus members.',
+        title: 'Connection removed',
+        message: `${student.name} was removed from your connections.`,
       });
-      navigate('/login');
-      return;
-    }
-
-    const peerStatus = peers[student.id];
-    if (peerStatus === 'connected') {
-      setPendingRemove(student);
-      return;
-    }
-
-    if (peerStatus === 'pending') {
-      return;
-    }
-
-    if (peerStatus === 'incoming') {
-      acceptConnectionRequest(student.id);
+      setPendingRemove(null);
+    } catch (actionError) {
       showToast({
-        type: 'success',
-        title: 'Connection accepted',
-        message: `You are now connected with ${student.name}.`,
+        type: 'error',
+        title: 'Connection update failed',
+        message: actionError.message || 'Could not remove this connection.',
       });
-      return;
+    } finally {
+      setMutatingUserId('');
     }
-
-    sendPeerRequest(student.id);
-    showToast({
-      type: 'success',
-      title: 'Connection request sent',
-      message: `Connection request sent to ${student.name}.`,
-    });
   };
 
-  const handleCancelRequest = (student) => {
-    removePeer(student.id);
-    showToast({
-      type: 'info',
-      title: 'Request cancelled',
-      message: `Connection request to ${student.name} was cancelled.`,
-    });
-  };
-
-  const handleConfirmRemove = () => {
-    if (!pendingRemove) return;
-    removePeer(pendingRemove.id);
-    showToast({
-      type: 'info',
-      title: 'Connection removed',
-      message: `${pendingRemove.name} was removed from your connections.`,
-    });
-    setPendingRemove(null);
-  };
+  const students = directory?.content || [];
 
   return (
     <section className="page-section">
@@ -189,31 +168,32 @@ export function StudentsPage() {
         <div className="filter-bar">
           <div className="filter-control">
             <label htmlFor="students-filter-search" className="form-label">
-              Filter by name, skill, or interest
+              Search students
             </label>
             <input
               id="students-filter-search"
               type="search"
               className="form-input"
-              placeholder="Search students..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search by name or keyword..."
+              value={filters.search}
+              onChange={(event) => updateFilter('search', event.target.value)}
             />
           </div>
           <div className="filter-control">
-            <label htmlFor="students-filter-dept" className="form-label">
-              Branch / Department ({TOTAL_CAMPUS_BRANCHES} Branches)
+            <label htmlFor="students-filter-branch" className="form-label">
+              Branch ({branches.length})
             </label>
             <select
-              id="students-filter-dept"
+              id="students-filter-branch"
               className="form-select"
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
+              value={filters.branchCode}
+              onChange={(event) => updateFilter('branchCode', event.target.value)}
+              disabled={Boolean(branchesError)}
             >
-              <option value="All">All Branches ({TOTAL_CAMPUS_BRANCHES} Total Branches)</option>
-              {CAMPUS_BRANCHES.map((branch) => (
+              <option value="">All Branches</option>
+              {branches.map((branch) => (
                 <option key={branch.code} value={branch.code}>
-                  {branch.label}
+                  {branch.name}
                 </option>
               ))}
             </select>
@@ -222,30 +202,61 @@ export function StudentsPage() {
             <label htmlFor="students-filter-year" className="form-label">
               Academic Year
             </label>
-            <select
+            <input
               id="students-filter-year"
+              type="search"
+              className="form-input"
+              value={filters.academicYear}
+              placeholder="e.g. 3rd Year B.E"
+              onChange={(event) => updateFilter('academicYear', event.target.value)}
+            />
+          </div>
+          <div className="filter-control">
+            <label htmlFor="students-filter-skill" className="form-label">
+              Skill
+            </label>
+            <input
+              id="students-filter-skill"
+              type="search"
+              className="form-input"
+              placeholder="Filter by skill"
+              value={filters.skill}
+              onChange={(event) => updateFilter('skill', event.target.value)}
+            />
+          </div>
+          <div className="filter-control">
+            <label htmlFor="students-filter-verification" className="form-label">
+              Verification
+            </label>
+            <select
+              id="students-filter-verification"
               className="form-select"
-              value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
+              value={filters.verificationStatus}
+              onChange={(event) => updateFilter('verificationStatus', event.target.value)}
             >
-              {years.map((year) => (
-                <option key={year} value={year}>
-                  {year}
-                </option>
-              ))}
+              <option value="">All Statuses</option>
+              <option value="VERIFIED">Verified</option>
+              <option value="UNVERIFIED">Unverified</option>
             </select>
           </div>
-          {!currentUser && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm btn-add-profile filter-bar-action"
-              onClick={() => setIsAddStudentOpen(true)}
-              aria-label="Add new student profile"
-            >
-              + Add Student Profile
-            </button>
-          )}
         </div>
+
+        {branchesError && (
+          <div className="card-muted" role="alert">
+            <p>{branchesError}</p>
+            <button type="button" className="btn btn-outline btn-sm" onClick={loadBranches}>
+              Retry branches
+            </button>
+          </div>
+        )}
+        {connectionsError && canManage && (
+          <div className="card-muted" role="alert">
+            <p>{connectionsError}</p>
+            <button type="button" className="btn btn-outline btn-sm" onClick={loadConnections}>
+              Retry connections
+            </button>
+          </div>
+        )}
 
         {isLoading ? (
           <div className="card-grid" role="status" aria-label="Loading student profiles">
@@ -253,17 +264,28 @@ export function StudentsPage() {
             <SkeletonCard />
             <SkeletonCard />
           </div>
-        ) : filteredStudents.length === 0 ? (
+        ) : error ? (
+          <div className="card" role="alert">
+            <h2>Student profiles could not be loaded</h2>
+            <p className="card-muted">{error}</p>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setRetryCount((count) => count + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        ) : students.length === 0 ? (
           <div className="card">
             <h2>No matching students found</h2>
-            <p className="card-muted">Adjust your search query or academic year filter.</p>
+            <p className="card-muted">Adjust your search or filters and try again.</p>
             <button
               type="button"
               className="btn btn-outline"
               onClick={() => {
-                setYearFilter('All');
-                setDepartmentFilter('All');
-                setSearchTerm('');
+                setFilters(INITIAL_FILTERS);
+                setPage(0);
               }}
             >
               Reset Filters
@@ -271,11 +293,10 @@ export function StudentsPage() {
           </div>
         ) : (
           <div className="card-grid">
-            {filteredStudents.map((student) => {
-              const peerStatus = peers[student.id];
-              const isPending = peerStatus === 'pending';
-              const isConnected = peerStatus === 'connected';
-              const isIncoming = peerStatus === 'incoming';
+            {students.map((student) => {
+              const state = peerStates[student.id] || 'NONE';
+              const actionsDisabled =
+                !canManage || connectionsLoading || Boolean(connectionsError) || Boolean(mutatingUserId);
 
               return (
                 <article key={student.id} className="card card-interactive">
@@ -292,7 +313,7 @@ export function StudentsPage() {
                       <h2 className="card-heading">
                         <Link to={`/students/${student.id}`}>{student.name}</Link>
                       </h2>
-                      <p className="profile-role">{student.year}</p>
+                      <p className="profile-role">{student.year || 'Student'}</p>
                       <p className="profile-batch">{student.department}</p>
                     </div>
                   </div>
@@ -303,70 +324,92 @@ export function StudentsPage() {
                         Message
                       </Link>
                     )}
-                    {student.id !== currentUser?.id && (
+                    {canManage && student.id !== currentUser?.id && state === 'INCOMING' && (
                       <>
-                        {isIncoming ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => {
-                              acceptConnectionRequest(student.id);
-                              showToast({
-                                type: 'success',
-                                title: 'Connection accepted',
-                                message: `You are now connected with ${student.name}.`,
-                              });
-                            }}
-                          >
-                            Accept
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${isConnected
-                                ? 'btn-peer-connected'
-                                : isPending
-                                  ? 'btn-secondary btn-peer-requested'
-                                  : 'btn-primary'
-                              }`}
-                            disabled={isPending}
-                            onClick={() => handlePeerClick(student)}
-                            aria-label={
-                              isConnected
-                                ? `Connected with ${student.name}, click to remove`
-                                : isPending
-                                  ? `Connection request sent to ${student.name}`
-                                  : currentUser?.role === 'student'
-                                    ? `Add ${student.name} as peer`
-                                    : `Connect with ${student.name}`
-                            }
-                          >
-                            {isConnected
-                              ? 'Connected'
-                              : isPending
-                                ? 'Requested'
-                                : currentUser?.role === 'student'
-                                  ? 'Add Peer'
-                                  : 'Connect'}
-                          </button>
-                        )}
-                        {isPending && (
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => handleCancelRequest(student)}
-                            aria-label={`Cancel request to ${student.name}`}
-                          >
-                            Cancel
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={actionsDisabled}
+                          onClick={() => handleConnectionAction(student, 'accept')}
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          disabled={actionsDisabled}
+                          onClick={() => handleConnectionAction(student, 'decline')}
+                        >
+                          Decline
+                        </button>
                       </>
+                    )}
+                    {canManage && student.id !== currentUser?.id && state !== 'INCOMING' && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${
+                          state === 'CONNECTED'
+                            ? 'btn-peer-connected'
+                            : state === 'PENDING'
+                              ? 'btn-secondary btn-peer-requested'
+                              : 'btn-primary'
+                        }`}
+                        disabled={actionsDisabled || state === 'PENDING'}
+                        onClick={() => {
+                          if (state === 'CONNECTED') setPendingRemove(student);
+                          else if (state === 'NONE') handleConnectionAction(student, 'connect');
+                        }}
+                        aria-label={
+                          state === 'CONNECTED'
+                            ? `Connected with ${student.name}, click to remove`
+                            : state === 'PENDING'
+                              ? `Connection request sent to ${student.name}`
+                              : `Add ${student.name} as a connection`
+                        }
+                      >
+                        {state === 'CONNECTED' ? 'Connected' : state === 'PENDING' ? 'Requested' : 'Add Peer'}
+                      </button>
+                    )}
+                    {canManage && student.id !== currentUser?.id && state === 'PENDING' && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={actionsDisabled}
+                        onClick={() => handleConnectionAction(student, 'cancel')}
+                        aria-label={`Cancel request to ${student.name}`}
+                      >
+                        Cancel
+                      </button>
                     )}
                   </div>
                 </article>
               );
             })}
           </div>
+        )}
+
+        {!isLoading && !error && (directory?.totalPages || 0) > 1 && (
+          <nav className="card-actions-row" aria-label="Student directory pages">
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={directory.first}
+              onClick={() => setPage((current) => Math.max(0, current - 1))}
+            >
+              Previous
+            </button>
+            <span className="card-muted">
+              Page {directory.page + 1} of {directory.totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={directory.last}
+              onClick={() => setPage((current) => current + 1)}
+            >
+              Next
+            </button>
+          </nav>
         )}
       </div>
 
@@ -384,201 +427,6 @@ export function StudentsPage() {
         onConfirm={handleConfirmRemove}
         onCancel={() => setPendingRemove(null)}
       />
-
-      {/* Add Student Profile Modal */}
-      {!currentUser && isAddStudentOpen && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-add-student-title"
-        >
-          <div className="modal-content card">
-            <div className="modal-header">
-              <h3 id="modal-add-student-title">Add Student Profile</h3>
-              <button
-                type="button"
-                className="modal-close-btn"
-                onClick={() => setIsAddStudentOpen(false)}
-                aria-label="Close modal"
-              >
-                &times;
-              </button>
-            </div>
-            <form onSubmit={handleCreateStudent} className="modal-form">
-              <div className="form-group">
-                <label htmlFor="new-student-name" className="form-label">
-                  Full Name *
-                </label>
-                <input
-                  id="new-student-name"
-                  type="text"
-                  className="form-input"
-                  required
-                  placeholder="e.g. Tanvi Deshmukh"
-                  value={newStudentForm.name}
-                  onChange={(e) =>
-                    setNewStudentForm({ ...newStudentForm, name: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="modal-form-row">
-                <div className="form-group">
-                  <label htmlFor="new-student-usn" className="form-label">
-                    USN
-                  </label>
-                  <input
-                    id="new-student-usn"
-                    type="text"
-                    className="form-input"
-                    placeholder="e.g. 1IP25CS088"
-                    value={newStudentForm.usn}
-                    onChange={(e) =>
-                      setNewStudentForm({ ...newStudentForm, usn: e.target.value })
-                    }
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="new-student-year" className="form-label">
-                    Academic Year
-                  </label>
-                  <select
-                    id="new-student-year"
-                    className="form-select"
-                    value={newStudentForm.year}
-                    onChange={(e) =>
-                      setNewStudentForm({ ...newStudentForm, year: e.target.value })
-                    }
-                  >
-                    <option value="1st Year B.E">1st Year B.E</option>
-                    <option value="2nd Year B.E">2nd Year B.E</option>
-                    <option value="3rd Year B.E">3rd Year B.E</option>
-                    <option value="4th Year B.E">4th Year B.E</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="new-student-dept" className="form-label">
-                  Branch / Department ({TOTAL_CAMPUS_BRANCHES} Branches)
-                </label>
-                <select
-                  id="new-student-dept"
-                  className="form-select"
-                  value={newStudentForm.department}
-                  onChange={(e) =>
-                    setNewStudentForm({ ...newStudentForm, department: e.target.value })
-                  }
-                >
-                  {CAMPUS_BRANCHES.map((b) => (
-                    <option key={b.code} value={b.name}>
-                      {b.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="new-student-skills" className="form-label">
-                  Skills (comma-separated)
-                </label>
-                <input
-                  id="new-student-skills"
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. java, spring boot, redis, react"
-                  value={newStudentForm.skillsText}
-                  onChange={(e) =>
-                    setNewStudentForm({ ...newStudentForm, skillsText: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="modal-form-row">
-                <div className="form-group">
-                  <label htmlFor="new-student-linkedin" className="form-label">
-                    LinkedIn URL (Optional)
-                  </label>
-                  <input
-                    id="new-student-linkedin"
-                    type="text"
-                    inputMode="url"
-                    className="form-input"
-                    placeholder="https://www.linkedin.com/in/username"
-                    value={newStudentForm.linkedinUrl}
-                    onChange={(e) =>
-                      setNewStudentForm({ ...newStudentForm, linkedinUrl: e.target.value })
-                    }
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="new-student-github" className="form-label">
-                    GitHub URL (Optional)
-                  </label>
-                  <input
-                    id="new-student-github"
-                    type="text"
-                    inputMode="url"
-                    className="form-input"
-                    placeholder="https://github.com/username"
-                    value={newStudentForm.githubUrl}
-                    onChange={(e) =>
-                      setNewStudentForm({ ...newStudentForm, githubUrl: e.target.value })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="new-student-portfolio" className="form-label">
-                  Portfolio URL (Optional)
-                </label>
-                <input
-                  id="new-student-portfolio"
-                  type="text"
-                  inputMode="url"
-                  className="form-input"
-                  placeholder="https://yourportfolio.dev"
-                  value={newStudentForm.portfolioUrl}
-                  onChange={(e) =>
-                    setNewStudentForm({ ...newStudentForm, portfolioUrl: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="new-student-bio" className="form-label">
-                  Short Bio
-                </label>
-                <textarea
-                  id="new-student-bio"
-                  className="form-textarea"
-                  rows={3}
-                  placeholder="Tell campus members about your current interests or projects..."
-                  value={newStudentForm.bio}
-                  onChange={(e) =>
-                    setNewStudentForm({ ...newStudentForm, bio: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => setIsAddStudentOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Create Student Profile
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </section>
   );
 }

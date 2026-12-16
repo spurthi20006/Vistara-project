@@ -1,0 +1,2 @@
+org.springframework.context.ApplicationContextInitializer=\
+com.vistara.config.Phase12TestIsolationInitializer
