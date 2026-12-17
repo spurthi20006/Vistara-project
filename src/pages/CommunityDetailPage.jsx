@@ -198,6 +198,23 @@ export function CommunityDetailPage() {
         </div>
 
         <article className="card detail-panel">
+          {hasText(community.banner) && /^(\/|https?:)/i.test(community.banner.trim()) && (
+            <div className="detail-community-banner-wrap">
+              <img
+                src={community.banner}
+                alt={`${community.name} banner`}
+                className="detail-community-banner"
+                style={{
+                  width: '100%',
+                  maxHeight: '220px',
+                  objectFit: 'cover',
+                  borderRadius: 'var(--radius-md)',
+                  marginBottom: 'var(--space-4)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              />
+            </div>
+          )}
           <header className="detail-hero">
             <div className="detail-hero-main">
               {renderCommunityLogo(community.logo, community.name)}

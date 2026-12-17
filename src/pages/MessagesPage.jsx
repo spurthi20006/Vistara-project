@@ -7,6 +7,14 @@ import { useToast } from '../hooks/useToast';
 import { messagingService } from '../services/messagingService';
 import { subscribeToConversation, subscribeToUserInbox } from '../services/messagingRealtime';
 import { supabase } from '../services/supabaseClient';
+import {
+  appendOrMergeMessage,
+  createOptimisticMessage,
+  markOptimisticMessageFailed,
+  mapRealtimeRecordToMessage,
+  reconcileOptimisticMessage,
+  retryOptimisticMessage,
+} from '../utils/messagingState';
 import './MessagesPage.css';
 
 const HISTORY_PAGE_SIZE = 50;
@@ -100,6 +108,11 @@ export function MessagesPage() {
           setConversationError(error?.message || 'Unable to refresh conversations.');
         });
       },
+      onMessageReceived: () => {
+        void refreshConversations().catch((error) => {
+          setConversationError(error?.message || 'Unable to refresh conversations.');
+        });
+      },
       onStatus: (status) => {
         if (active && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
           setConversationError('Live inbox updates are unavailable. Reload conversations to see new chats.');
@@ -180,23 +193,36 @@ export function MessagesPage() {
     if (requestedContactId) setMobileShowThread(true);
   }, [requestedContactId]);
 
-  const loadHistory = useCallback(async (conversationId, page = 0, prepend = false) => {
+  const loadHistory = useCallback(async (conversationId, page = 0, prepend = false, { background = false } = {}) => {
     if (!conversationId) return false;
     const requestId = ++historyRequestSequence.current;
-    if (page === 0) setHistoryLoading(true);
-    else setLoadingOlder(true);
-    setHistoryError('');
+    if (page === 0 && !background) setHistoryLoading(true);
+    else if (page > 0) setLoadingOlder(true);
+    if (!background) setHistoryError('');
     try {
       const result = await messagingService.getHistory(conversationId, page, HISTORY_PAGE_SIZE);
       if (requestId !== historyRequestSequence.current) return false;
       const chronological = result.content.slice().reverse();
       setMessages((current) => {
-        if (!prepend) return chronological;
-        const existingIds = new Set(current.map((message) => message.id));
-        return [
-          ...chronological.filter((message) => !existingIds.has(message.id)),
-          ...current,
-        ];
+        if (!prepend && !background) return chronological;
+        if (prepend) {
+          const existingIds = new Set(current.map((message) => message.id));
+          return [
+            ...chronological.filter((message) => !existingIds.has(message.id)),
+            ...current,
+          ];
+        }
+        // Background refresh: preserve any in-flight or failed optimistic messages
+        const localPending = current.filter(
+          (message) => message.deliveryStatus === 'sending' || message.deliveryStatus === 'failed'
+        );
+        let merged = chronological;
+        for (const pending of localPending) {
+          if (!merged.some((item) => item.id === pending.id)) {
+            merged = [...merged, pending];
+          }
+        }
+        return merged;
       });
       setHistoryPage({
         number: Number(result.number) || 0,
@@ -204,7 +230,7 @@ export function MessagesPage() {
       });
       return true;
     } catch (error) {
-      if (requestId === historyRequestSequence.current) {
+      if (requestId === historyRequestSequence.current && !background) {
         setHistoryError(error?.message || 'Unable to load message history.');
       }
       return false;
@@ -247,9 +273,9 @@ export function MessagesPage() {
     };
   }, [loadHistory, refreshConversations, selectedConversationId]);
 
-  const refreshActiveHistory = useCallback(async () => {
+  const refreshActiveHistoryBackground = useCallback(async () => {
     if (selectedConversationId) {
-      await loadHistory(selectedConversationId, 0);
+      await loadHistory(selectedConversationId, 0, false, { background: true });
     }
   }, [loadHistory, selectedConversationId]);
 
@@ -269,8 +295,14 @@ export function MessagesPage() {
       accessToken,
       conversationId: selectedConversationId,
       onMessage: (payload) => {
-        void refreshActiveHistory();
-        const senderId = payload?.payload?.record?.sender_user_id
+        const mapped = mapRealtimeRecordToMessage(payload, selectedContact);
+        if (mapped) {
+          setMessages((current) => appendOrMergeMessage(current, mapped));
+        } else {
+          void refreshActiveHistoryBackground();
+        }
+        const senderId = mapped?.senderId
+          || payload?.payload?.record?.sender_user_id
           || payload?.record?.sender_user_id
           || payload?.new?.sender_user_id;
         if (!senderId || senderId !== currentUser?.id) {
@@ -282,7 +314,7 @@ export function MessagesPage() {
         }
       },
       onReadReceipt: () => {
-        void refreshActiveHistory();
+        void refreshActiveHistoryBackground();
         void refreshConversations().catch((error) => {
           setConversationError(error?.message || 'Unable to refresh conversations.');
         });
@@ -311,8 +343,9 @@ export function MessagesPage() {
   }, [
     authSession?.access_token,
     currentUser?.id,
-    refreshActiveHistory,
+    refreshActiveHistoryBackground,
     refreshConversations,
+    selectedContact,
     selectedConversationId,
   ]);
 
@@ -325,9 +358,46 @@ export function MessagesPage() {
     setSearchParams({ to: contactId });
   };
 
+  const deliverOptimisticMessage = useCallback(
+    async ({ tempId, contact, text }) => {
+      try {
+        let conversationId = contact.conversationId;
+        if (!conversationId) {
+          const conversation = await messagingService.startConversation(contact.id);
+          conversationId = conversation.id;
+          await refreshConversations().catch((error) => {
+            setConversationError(error?.message || 'Unable to refresh conversations.');
+          });
+        }
+        const persisted = await messagingService.sendMessage(conversationId, text);
+        setMessages((current) => reconcileOptimisticMessage(current, tempId, persisted));
+        await refreshConversations().catch((error) => {
+          setConversationError(error?.message || 'Unable to refresh conversations.');
+        });
+      } catch (error) {
+        const errorMessage = error?.message || 'Unable to send this message.';
+        setMessages((current) => markOptimisticMessageFailed(current, tempId, errorMessage));
+        if (error?.status === 403) {
+          await Promise.all([
+            loadConnections(),
+            refreshConversations().catch((refreshError) => {
+              setConversationError(refreshError?.message || 'Unable to refresh conversations.');
+            }),
+          ]);
+        }
+        showToast({
+          type: 'error',
+          title: 'Message not sent',
+          message: errorMessage,
+        });
+      }
+    },
+    [loadConnections, refreshConversations, showToast]
+  );
+
   const handleSend = async (event) => {
     event.preventDefault();
-    if (!selectedContact || !currentUser || sending) return;
+    if (!selectedContact || !currentUser) return;
 
     const trimmed = draft.trim();
     if (!trimmed) {
@@ -347,44 +417,33 @@ export function MessagesPage() {
       return;
     }
 
-    setSending(true);
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimistic = createOptimisticMessage({
+      tempId,
+      conversationId: selectedContact.conversationId,
+      senderId: currentUser.id,
+      senderName: currentUser.name || 'You',
+      text: trimmed,
+    });
     setHistoryError('');
+    setDraft('');
+    setMessages((current) => [...current, optimistic]);
+    setSending(true);
     try {
-      let conversationId = selectedContact.conversationId;
-      if (!conversationId) {
-        const conversation = await messagingService.startConversation(selectedContact.id);
-        conversationId = conversation.id;
-        await refreshConversations().catch((error) => {
-          setConversationError(error?.message || 'Unable to refresh conversations.');
-        });
-      }
-      const message = await messagingService.sendMessage(conversationId, trimmed);
-      setMessages((current) => {
-        if (current.some((item) => item.id === message.id)) return current;
-        return [...current, message].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      });
-      setDraft('');
-      await refreshConversations().catch((error) => {
-        setConversationError(error?.message || 'Unable to refresh conversations.');
-      });
-    } catch (error) {
-      setHistoryError(error?.message || 'Unable to send this message.');
-      if (error?.status === 403) {
-        await Promise.all([
-          loadConnections(),
-          refreshConversations().catch((refreshError) => {
-            setConversationError(refreshError?.message || 'Unable to refresh conversations.');
-          }),
-        ]);
-      }
-      showToast({
-        type: 'error',
-        title: 'Message not sent',
-        message: error?.message || 'The backend could not send this message.',
-      });
+      await deliverOptimisticMessage({ tempId, contact: selectedContact, text: trimmed });
     } finally {
       setSending(false);
     }
+  };
+
+  const handleRetryMessage = async (failedMessage) => {
+    if (!selectedContact || !failedMessage?.id) return;
+    setMessages((current) => retryOptimisticMessage(current, failedMessage.id));
+    await deliverOptimisticMessage({
+      tempId: failedMessage.id,
+      contact: selectedContact,
+      text: failedMessage.text,
+    });
   };
 
   const handleLoadOlder = () => {
@@ -611,24 +670,48 @@ export function MessagesPage() {
                 ) : (
                   messages.map((message) => {
                     const isMine = message.senderId === currentUser?.id;
+                    const isSendingMsg = message.deliveryStatus === 'sending';
+                    const isFailedMsg = message.deliveryStatus === 'failed';
+                    const statusLabel = isSendingMsg
+                      ? 'Sending...'
+                      : isFailedMsg
+                        ? 'Failed'
+                        : message.readAt
+                          ? 'Read'
+                          : 'Sent';
                     return (
                       <div
                         key={message.id}
                         className={`message-bubble-row ${isMine ? 'is-mine' : 'is-theirs'}`}
                       >
-                        <div className={`message-bubble ${isMine ? 'is-mine' : 'is-theirs'}`}>
+                        <div className={`message-bubble ${isMine ? 'is-mine' : 'is-theirs'}${isSendingMsg ? ' is-sending' : ''}${isFailedMsg ? ' is-failed' : ''}`}>
                           <div className="message-meta">
                             <span className="message-sender">{isMine ? 'You' : message.senderName}</span>
                             <div className="message-meta-right">
                               <span className="message-time">{formatMessageTime(message.createdAt)}</span>
                               {isMine && (
-                                <span className="message-read-receipt" aria-label={message.readAt ? 'Read' : 'Sent'}>
-                                  {message.readAt ? 'Read' : 'Sent'}
+                                <span
+                                  className={`message-read-receipt${isSendingMsg ? ' is-sending' : ''}${isFailedMsg ? ' is-failed' : ''}`}
+                                  aria-label={statusLabel}
+                                >
+                                  {statusLabel}
                                 </span>
                               )}
                             </div>
                           </div>
                           <p className="message-text">{message.text}</p>
+                          {isFailedMsg && (
+                            <div className="message-delivery-error" role="alert">
+                              <span>{message.errorMessage || 'Failed to send'}</span>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm message-retry-btn"
+                                onClick={() => void handleRetryMessage(message)}
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -651,14 +734,14 @@ export function MessagesPage() {
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={handleKeyDown}
-                  disabled={!selectedContact.canSend || sending}
+                  disabled={!selectedContact.canSend}
                 />
                 <button
                   type="submit"
                   className="btn btn-primary messages-send-btn"
-                  disabled={!selectedContact.canSend || sending}
+                  disabled={!selectedContact.canSend}
                 >
-                  {sending ? 'Sending...' : 'Send'}
+                  Send
                 </button>
               </form>
             </>

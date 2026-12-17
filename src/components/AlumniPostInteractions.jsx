@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import * as feedService from '../services/feedService';
+import { formatDateTime } from '../utils/dateFormat';
 import './AlumniPostInteractions.css';
 
 /**
@@ -152,7 +153,9 @@ export function AlumniPostInteractions({ post, extraActions = null, onChange = n
                         )}
                       </div>
                       <div className="alumni-comment-meta-right">
-                        <time className="alumni-comment-date">{cmt.createdAt}</time>
+                        <time className="alumni-comment-date" dateTime={cmt.createdAt || undefined}>
+                          {formatDateTime(cmt.createdAt)}
+                        </time>
                         {canDelete && (
                           <button
                             type="button"

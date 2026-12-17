@@ -42,6 +42,18 @@ public class StudentCertificate {
     @Column(name = "credential_url")
     private String credentialUrl;
 
+    @Column(name = "storage_path")
+    private String storagePath;
+
+    @Column(name = "file_name", length = 255)
+    private String fileName;
+
+    @Column(name = "mime_type", length = 120)
+    private String mimeType;
+
+    @Column(name = "size_bytes")
+    private Long sizeBytes;
+
     @Column(name = "issue_date")
     private LocalDate issueDate;
 

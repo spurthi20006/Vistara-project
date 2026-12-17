@@ -33,6 +33,15 @@ import {
   resolveTeammateBranchCodes,
   sanitizeAvatarUrl,
 } from '../services/profileService';
+import {
+  STORAGE_LIMITS,
+  formatFileSize,
+  getCertificateDownloadUrl,
+  getStudentResumeDownloadUrl,
+  openFreshSignedDownload,
+  uploadStorageFile,
+  validateClientFile,
+} from '../services/storageService';
 import { CAMPUS_BRANCHES } from '../data/mockData';
 import './ProfileDetailPage.css';
 
@@ -113,10 +122,14 @@ function MemberProfilePage() {
     currentUser,
     refreshCurrentUser,
     updateCurrentUserProfile,
+    uploadProfileAvatar,
     addProfileCertificate,
     deleteProfileCertificate,
     addProfileExperience,
     deleteProfileExperience,
+    uploadStudentResume,
+    deleteStudentResume,
+    updateStudentResumeSharing,
   } = useAppData();
   const { showToast } = useToast();
 
@@ -157,7 +170,15 @@ function MemberProfilePage() {
     issuer: '',
     url: '',
     issueDate: '',
+    storagePath: '',
+    fileName: '',
+    mimeType: '',
+    sizeBytes: null,
   });
+  const [avatarUpload, setAvatarUpload] = useState({ inProgress: false, progress: 0, error: '' });
+  const [resumeUpload, setResumeUpload] = useState({ inProgress: false, progress: 0, error: '' });
+  const [resumeSharingState, setResumeSharingState] = useState({ inProgress: false, error: '' });
+  const [certUpload, setCertUpload] = useState({ inProgress: false, progress: 0, error: '' });
 
   const [experiences, setExperiences] = useState(() =>
     Array.isArray(currentUser?.experiences) ? currentUser.experiences : []
@@ -715,11 +736,162 @@ function MemberProfilePage() {
       issuer: newCert.issuer.trim(),
       url: newCert.url.trim(),
       credentialUrl: newCert.url.trim(),
+      storagePath: newCert.storagePath || '',
+      hasFile: Boolean(newCert.storagePath),
+      fileName: newCert.fileName || '',
+      mimeType: newCert.mimeType || '',
+      sizeBytes: newCert.sizeBytes ?? null,
       issueDate: newCert.issueDate.trim(),
     };
     setCertificates((prev) => [...prev, createdCert]);
-    setNewCert({ title: '', issuer: '', url: '', issueDate: '' });
+    setNewCert({
+      title: '',
+      issuer: '',
+      url: '',
+      issueDate: '',
+      storagePath: '',
+      fileName: '',
+      mimeType: '',
+      sizeBytes: null,
+    });
+    setCertUpload({ inProgress: false, progress: 0, error: '' });
     setShowAddCert(false);
+  };
+
+  const handleAvatarFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || avatarUpload.inProgress) return;
+    const errMsg = validateClientFile(file, 'AVATAR');
+    if (errMsg) {
+      setAvatarUpload({ inProgress: false, progress: 0, error: errMsg });
+      showToast({ type: 'error', title: 'Invalid profile image', message: errMsg });
+      return;
+    }
+    setAvatarUpload({ inProgress: true, progress: 0, error: '' });
+    try {
+      const result = await uploadProfileAvatar(file, {
+        onProgress: (pct) => setAvatarUpload((prev) => ({ ...prev, progress: pct })),
+      });
+      if (result?.avatarUrl) {
+        setFormState((prev) => ({ ...prev, avatar: result.avatarUrl }));
+        await refreshCurrentUser();
+      }
+      setAvatarUpload({ inProgress: false, progress: 100, error: '' });
+      showToast({ type: 'success', title: 'Profile photo updated', message: 'Your new avatar is live.' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload profile photo.';
+      setAvatarUpload({ inProgress: false, progress: 0, error: msg });
+      showToast({ type: 'error', title: 'Avatar upload failed', message: msg });
+    }
+  };
+
+  const handleResumeFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || resumeUpload.inProgress || !currentUser?.id) return;
+    const errMsg = validateClientFile(file, 'RESUME');
+    if (errMsg) {
+      setResumeUpload({ inProgress: false, progress: 0, error: errMsg });
+      showToast({ type: 'error', title: 'Invalid resume file', message: errMsg });
+      return;
+    }
+    setResumeUpload({ inProgress: true, progress: 0, error: '' });
+    try {
+      await uploadStudentResume(currentUser.id, file, {
+        onProgress: (pct) => setResumeUpload((prev) => ({ ...prev, progress: pct })),
+      });
+      setResumeUpload({ inProgress: false, progress: 100, error: '' });
+      showToast({ type: 'success', title: 'Resume uploaded', message: `${file.name} saved privately.` });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload resume.';
+      setResumeUpload({ inProgress: false, progress: 0, error: msg });
+      showToast({ type: 'error', title: 'Resume upload failed', message: msg });
+    }
+  };
+
+  const handleViewOwnResume = async () => {
+    if (!currentUser?.id) return;
+    try {
+      await openFreshSignedDownload(() => getStudentResumeDownloadUrl(currentUser.id));
+    } catch (err) {
+      showToast({ type: 'error', title: 'Unable to open resume', message: err?.message || 'Please try again.' });
+    }
+  };
+
+  const handleDeleteOwnResume = async () => {
+    if (!currentUser?.id || resumeUpload.inProgress) return;
+    setResumeUpload({ inProgress: true, progress: 0, error: '' });
+    try {
+      await deleteStudentResume(currentUser.id);
+      setResumeUpload({ inProgress: false, progress: 0, error: '' });
+      showToast({ type: 'info', title: 'Resume deleted', message: 'Your resume PDF was removed.' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to delete resume.';
+      setResumeUpload({ inProgress: false, progress: 0, error: msg });
+      showToast({ type: 'error', title: 'Delete failed', message: msg });
+    }
+  };
+
+  const handleToggleResumeSharing = async (event) => {
+    if (!isStudent || resumeSharingState.inProgress) return;
+    const nextValue = Boolean(event.target.checked);
+    setResumeSharingState({ inProgress: true, error: '' });
+    try {
+      await updateStudentResumeSharing(nextValue);
+      setResumeSharingState({ inProgress: false, error: '' });
+      showToast({
+        type: 'success',
+        title: nextValue ? 'Resume sharing enabled' : 'Resume sharing disabled',
+        message: nextValue
+          ? 'Approved Alumni can now view and download your resume.'
+          : 'Your resume is now private to you and Administrators.',
+      });
+    } catch (err) {
+      const msg = err?.message || 'Unable to update resume sharing preference.';
+      setResumeSharingState({ inProgress: false, error: msg });
+      showToast({ type: 'error', title: 'Update failed', message: msg });
+    }
+  };
+
+  const handleCertFileChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || certUpload.inProgress) return;
+    const errMsg = validateClientFile(file, 'CERTIFICATE');
+    if (errMsg) {
+      setCertUpload({ inProgress: false, progress: 0, error: errMsg });
+      showToast({ type: 'error', title: 'Invalid certificate file', message: errMsg });
+      return;
+    }
+    setCertUpload({ inProgress: true, progress: 0, error: '' });
+    try {
+      const uploaded = await uploadStorageFile('CERTIFICATE', file, {
+        onProgress: (pct) => setCertUpload((prev) => ({ ...prev, progress: pct })),
+      });
+      setNewCert((prev) => ({
+        ...prev,
+        storagePath: uploaded.storagePath,
+        fileName: uploaded.originalFileName || file.name,
+        mimeType: uploaded.mimeType || file.type,
+        sizeBytes: uploaded.sizeBytes ?? file.size,
+      }));
+      setCertUpload({ inProgress: false, progress: 100, error: '' });
+      showToast({ type: 'success', title: 'Certificate file attached', message: 'Click Add to Draft and Save Profile to persist.' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload certificate file.';
+      setCertUpload({ inProgress: false, progress: 0, error: msg });
+      showToast({ type: 'error', title: 'Certificate upload failed', message: msg });
+    }
+  };
+
+  const handleViewCertificateFile = async (certId) => {
+    if (!currentUser?.id || !certId) return;
+    try {
+      await openFreshSignedDownload(() => getCertificateDownloadUrl(currentUser.id, certId));
+    } catch (err) {
+      showToast({ type: 'error', title: 'Unable to open certificate', message: err?.message || 'Please try again.' });
+    }
   };
 
   const handleRemoveCertificate = (certId) => {
@@ -784,24 +956,61 @@ function MemberProfilePage() {
     }
   };
 
-  const handlePostPhotoUpload = (e) => {
+  const handlePostPhotoUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setAlumniPostForm((prev) => ({ ...prev, photoUrl: ev.target?.result }));
-    };
-    reader.readAsDataURL(file);
+    const errMsg = validateClientFile(file, 'FEED_IMAGE');
+    if (errMsg) {
+      showToast({ type: 'error', title: 'Invalid image', message: errMsg });
+      return;
+    }
+    try {
+      const res = await uploadStorageFile('FEED_IMAGE', file);
+      setAlumniPostForm((prev) => ({
+        ...prev,
+        photoUrl: res.url,
+        photoAttachments: [
+          ...(Array.isArray(prev.photoAttachments) ? prev.photoAttachments : []),
+          {
+            url: res.url,
+            storagePath: res.storagePath,
+            fileName: res.originalFileName || file.name,
+            mimeType: res.mimeType || file.type,
+            sizeBytes: res.sizeBytes ?? file.size,
+          },
+        ],
+      }));
+    } catch (err) {
+      showToast({ type: 'error', title: 'Image upload failed', message: err?.message || 'Unable to upload image.' });
+    }
   };
 
-  const handlePostVideoUpload = (e) => {
+  const handlePostVideoUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setAlumniPostForm((prev) => ({ ...prev, videoUrl: ev.target?.result }));
-    };
-    reader.readAsDataURL(file);
+    const errMsg = validateClientFile(file, 'VIDEO');
+    if (errMsg) {
+      showToast({ type: 'error', title: 'Invalid video', message: errMsg });
+      return;
+    }
+    try {
+      const res = await uploadStorageFile('VIDEO', file);
+      setAlumniPostForm((prev) => ({
+        ...prev,
+        videoUrl: res.url,
+        videoAttachment: {
+          url: res.url,
+          storagePath: res.storagePath,
+          fileName: res.originalFileName || file.name,
+          mimeType: res.mimeType || file.type,
+          sizeBytes: res.sizeBytes ?? file.size,
+        },
+      }));
+    } catch (err) {
+      showToast({ type: 'error', title: 'Video upload failed', message: err?.message || 'Unable to upload video.' });
+    }
   };
 
   const handlePostFileUpload = (e) => {
@@ -1534,18 +1743,23 @@ function MemberProfilePage() {
                   <div className="profile-photo-meta">
                     <h3 className="profile-photo-title">Profile Picture</h3>
                     <p className="card-muted">
-                      Choose a preset avatar for your profile. Custom image file upload is deferred until cloud file storage is enabled.
+                      Upload a custom profile photo ({STORAGE_LIMITS.AVATAR.description}) or choose a preset avatar.
                     </p>
                     <div className="profile-photo-actions">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        disabled
-                        aria-disabled="true"
-                        title="Custom avatar image upload is deferred pending cloud storage integration"
-                      >
-                        📷 Upload Photo (Coming Soon)
-                      </button>
+                      <label className={`btn btn-outline btn-sm ${avatarUpload.inProgress ? 'is-disabled' : ''}`}>
+                        <span>
+                          {avatarUpload.inProgress
+                            ? `Uploading… ${avatarUpload.progress}%`
+                            : '📷 Upload Photo'}
+                        </span>
+                        <input
+                          type="file"
+                          accept={STORAGE_LIMITS.AVATAR.accept}
+                          className="sr-only"
+                          disabled={avatarUpload.inProgress}
+                          onChange={handleAvatarFileChange}
+                        />
+                      </label>
                       <button
                         type="button"
                         className="btn btn-outline btn-sm"
@@ -2016,19 +2230,95 @@ function MemberProfilePage() {
                   <div className="form-field">
                     <span className="form-label">Resume (PDF Upload)</span>
                     <div className="pro-resume-box">
-                      <div className="pro-resume-btn-row">
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          disabled
-                          aria-disabled="true"
-                        >
-                          Upload Resume (Coming Soon)
-                        </button>
-                        <span className="pro-links-helper">
-                          Resume file storage is deferred until cloud file storage is enabled. Use Portfolio URL above to link an external profile or resume page.
-                        </span>
+                      <div className="pro-resume-btn-row" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                        <label className={`btn btn-outline btn-sm ${resumeUpload.inProgress ? 'is-disabled' : ''}`}>
+                          <span>
+                            {resumeUpload.inProgress
+                              ? `Uploading… ${resumeUpload.progress}%`
+                              : currentUser?.hasResume || currentUser?.resumeFileName
+                              ? 'Replace Resume PDF'
+                              : 'Upload Resume PDF'}
+                          </span>
+                          <input
+                            type="file"
+                            accept={STORAGE_LIMITS.RESUME.accept}
+                            className="sr-only"
+                            disabled={resumeUpload.inProgress}
+                            onChange={handleResumeFileChange}
+                          />
+                        </label>
+                        {(currentUser?.hasResume || currentUser?.resumeFileName) && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              disabled={resumeUpload.inProgress}
+                              onClick={() => void handleViewOwnResume()}
+                            >
+                              View Resume
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              disabled={resumeUpload.inProgress}
+                              onClick={() => void handleDeleteOwnResume()}
+                            >
+                              Delete Resume
+                            </button>
+                          </>
+                        )}
                       </div>
+                      {(currentUser?.hasResume || currentUser?.resumeFileName) ? (
+                        <span className="pro-links-helper" style={{ display: 'block', marginTop: '0.35rem' }}>
+                          Stored privately: <strong>{currentUser.resumeFileName || 'Resume.pdf'}</strong>
+                          {currentUser.resumeSizeBytes ? ` (${formatFileSize(currentUser.resumeSizeBytes)})` : ''}
+                        </span>
+                      ) : (
+                        <span className="pro-links-helper" style={{ display: 'block', marginTop: '0.35rem' }}>
+                          {STORAGE_LIMITS.RESUME.description}. Stored privately. Accessible to you, Administrators, and verified Alumni if sharing is enabled.
+                        </span>
+                      )}
+                      {isStudent && (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-color)' }}>
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: resumeSharingState.inProgress ? 'wait' : 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(currentUser?.allowAlumniResumeAccess)}
+                              disabled={resumeSharingState.inProgress}
+                              onChange={handleToggleResumeSharing}
+                              style={{ marginTop: '0.2rem' }}
+                            />
+                            <span>
+                              <strong style={{ display: 'block', fontSize: '0.9rem' }}>
+                                Allow verified Alumni to view and download my resume
+                              </strong>
+                              <span className="pro-links-helper" style={{ display: 'block' }}>
+                                When enabled, Alumni whose accounts have been approved can view and download your resume.
+                              </span>
+                            </span>
+                          </label>
+                          {resumeSharingState.inProgress && (
+                            <span className="pro-links-helper" role="status" style={{ display: 'block', marginTop: '0.25rem' }}>
+                              Saving resume sharing preference…
+                            </span>
+                          )}
+                          {!(currentUser?.hasResume || currentUser?.resumeFileName) && (
+                            <span className="pro-links-helper" style={{ display: 'block', marginTop: '0.25rem' }}>
+                              You have not uploaded a resume yet. This setting will take effect when a resume is available.
+                            </span>
+                          )}
+                          {resumeSharingState.error && (
+                            <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.25rem' }}>
+                              {resumeSharingState.error}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {resumeUpload.error && (
+                        <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.35rem' }}>
+                          {resumeUpload.error}
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2262,13 +2552,58 @@ function MemberProfilePage() {
                           onChange={(e) => setNewCert({ ...newCert, url: e.target.value })}
                         />
                       </div>
+                      <div className="form-field">
+                        <span className="form-label">Upload Certificate File (Optional)</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                          <label className={`btn btn-outline btn-sm ${certUpload.inProgress ? 'is-disabled' : ''}`}>
+                            <span>
+                              {certUpload.inProgress
+                                ? `Uploading… ${certUpload.progress}%`
+                                : newCert.fileName
+                                ? 'Replace File'
+                                : 'Upload Certificate File'}
+                            </span>
+                            <input
+                              type="file"
+                              accept={STORAGE_LIMITS.CERTIFICATE.accept}
+                              className="sr-only"
+                              disabled={certUpload.inProgress}
+                              onChange={handleCertFileChange}
+                            />
+                          </label>
+                          {newCert.fileName && (
+                            <span className="card-muted" style={{ margin: 0 }}>
+                              {newCert.fileName}
+                              {newCert.sizeBytes ? ` (${formatFileSize(newCert.sizeBytes)})` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <span className="card-muted" style={{ display: 'block', marginTop: '0.25rem' }}>
+                          {STORAGE_LIMITS.CERTIFICATE.description}. Stored privately.
+                        </span>
+                        {certUpload.error && (
+                          <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.25rem' }}>
+                            {certUpload.error}
+                          </span>
+                        )}
+                      </div>
                       <div className="card-actions-row">
                         <button
                           type="button"
                           className="btn btn-outline btn-sm"
                           onClick={() => {
                             setShowAddCert(false);
-                            setNewCert({ title: '', issuer: '', url: '', issueDate: '' });
+                            setNewCert({
+                              title: '',
+                              issuer: '',
+                              url: '',
+                              issueDate: '',
+                              storagePath: '',
+                              fileName: '',
+                              mimeType: '',
+                              sizeBytes: null,
+                            });
+                            setCertUpload({ inProgress: false, progress: 0, error: '' });
                           }}
                         >
                           Cancel
@@ -2309,16 +2644,32 @@ function MemberProfilePage() {
                               &times;
                             </button>
                           </div>
-                          {cert.url && (
-                            <div className="cert-link-row">
-                              <a
-                                href={cert.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="cert-link-text"
-                              >
-                                🔗 {cert.url}
-                              </a>
+                          {(cert.url || cert.hasFile) && (
+                            <div className="cert-link-row" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
+                              {cert.url && (
+                                <a
+                                  href={cert.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="cert-link-text"
+                                >
+                                  🔗 {cert.url}
+                                </a>
+                              )}
+                              {cert.hasFile && !String(cert.id).startsWith('draft-') && (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => void handleViewCertificateFile(cert.id)}
+                                >
+                                  📄 View {cert.fileName || 'Certificate'}
+                                </button>
+                              )}
+                              {cert.hasFile && String(cert.id).startsWith('draft-') && (
+                                <span className="card-muted" style={{ margin: 0 }}>
+                                  📄 {cert.fileName || 'Certificate'} (save profile to finalize)
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2720,7 +3071,7 @@ function MemberProfilePage() {
                     <span>📷 Add Photo</span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={STORAGE_LIMITS.FEED_IMAGE.accept}
                       className="sr-only"
                       onChange={handlePostPhotoUpload}
                     />
@@ -2729,7 +3080,7 @@ function MemberProfilePage() {
                     <span>🎥 Add Video</span>
                     <input
                       type="file"
-                      accept="video/*"
+                      accept={STORAGE_LIMITS.VIDEO.accept}
                       className="sr-only"
                       onChange={handlePostVideoUpload}
                     />

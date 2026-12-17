@@ -52,6 +52,9 @@ public class AppUser {
     @Column(name = "avatar_url")
     private String avatarUrl;
 
+    @Column(name = "avatar_storage_path")
+    private String avatarStoragePath;
+
     @Column(name = "suspended_reason")
     private String suspendedReason;
 

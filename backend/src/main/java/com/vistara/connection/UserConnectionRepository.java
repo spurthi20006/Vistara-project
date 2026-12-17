@@ -51,6 +51,21 @@ public interface UserConnectionRepository extends JpaRepository<UserConnection, 
             """)
     boolean areUsersConnected(@Param("userA") UUID userA, @Param("userB") UUID userB);
 
+    @Query("""
+            SELECT CASE
+                     WHEN uc.requesterUser.id = :userId THEN uc.recipientUser.id
+                     ELSE uc.requesterUser.id
+                   END
+            FROM UserConnection uc
+            WHERE uc.status = com.vistara.connection.ConnectionStatus.CONNECTED
+              AND (uc.requesterUser.id = :userId OR uc.recipientUser.id = :userId)
+              AND uc.requesterUser.deletedAt IS NULL
+              AND uc.requesterUser.accountStatus = com.vistara.user.AccountStatus.ACTIVE
+              AND uc.recipientUser.deletedAt IS NULL
+              AND uc.recipientUser.accountStatus = com.vistara.user.AccountStatus.ACTIVE
+            """)
+    List<UUID> findConnectedPeerIds(@Param("userId") UUID userId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             SELECT uc FROM UserConnection uc
@@ -64,4 +79,6 @@ public interface UserConnectionRepository extends JpaRepository<UserConnection, 
             @Param("userA") UUID userA,
             @Param("userB") UUID userB
     );
+
+    long countByStatus(ConnectionStatus status);
 }

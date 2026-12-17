@@ -287,3 +287,31 @@ test('17 & 19-20 & Scope Guard: Registration, open login for unverified students
   assert.ok(adminDash.includes('<StudentVerificationPanel />'));
   assert.equal(/DirectMessagesPanel/i.test(adminDash), false);
 });
+
+test('StudentVerificationPanel exposes Delete beside Verify/Unverify, reuses UserActionConfirmModal, and calls softDeleteUser safely', () => {
+  const svPanel = readSource('src/components/admin/StudentVerificationPanel.jsx');
+  const confirmModal = readSource('src/components/admin/UserActionConfirmModal.jsx');
+
+  // Delete button rendered per row beside Verify/Mark Unverified
+  assert.ok(svPanel.includes('className="btn btn-danger um-action-btn"'));
+  assert.ok(svPanel.includes('onClick={() => setPendingDeleteStudent(student)}'));
+  assert.ok(svPanel.includes('aria-label={`Delete ${student.name}`}'));
+
+  // Reuses UserActionConfirmModal with actionType="delete" and 5-char reason validation
+  assert.ok(svPanel.includes("import { UserActionConfirmModal } from './UserActionConfirmModal';"));
+  assert.ok(svPanel.includes('<UserActionConfirmModal'));
+  assert.ok(svPanel.includes('actionType="delete"'));
+  assert.ok(svPanel.includes('user={pendingDeleteStudent}'));
+  assert.ok(confirmModal.includes('isDelete && trimmed.length < 5'));
+
+  // Calls adminService.softDeleteUser with in-flight guard, refreshes list/counts, and handles last-item page step-back
+  assert.ok(svPanel.includes('if (!pendingDeleteStudent || isMutating) return;'));
+  assert.ok(svPanel.includes('await adminService.softDeleteUser(target.id, reason);'));
+  assert.ok(svPanel.includes('if (studentUsers.length === 1 && page > 1)'));
+  assert.ok(svPanel.includes('setPage((p) => Math.max(1, p - 1));'));
+  assert.ok(svPanel.includes('await loadStudents();'));
+
+  // Existing verification actions remain intact
+  assert.ok(svPanel.includes("setPendingConfirm({ actionType: 'verify', students: [student] })"));
+  assert.ok(svPanel.includes("setPendingConfirm({ actionType: 'unverify', students: [student] })"));
+});

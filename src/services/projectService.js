@@ -15,6 +15,16 @@ export function mapProjectResponse(project, currentUserId = '') {
     domain: project.domain || '',
     thumbnail: project.thumbnailUrl || null,
     videoUrl: project.videoUrl || '',
+    screenshots: Array.isArray(project.screenshots)
+      ? project.screenshots.map((s) => ({
+          id: s.id,
+          url: s.url || '',
+          fileName: s.fileName || '',
+          mimeType: s.mimeType || '',
+          sizeBytes: s.sizeBytes ?? null,
+          displayOrder: s.displayOrder ?? 0,
+        }))
+      : [],
     summary: project.summary || '',
     description: project.description || '',
     techStack: Array.isArray(project.techStack) ? project.techStack : [],
@@ -73,7 +83,7 @@ export function buildProjectPayload(formData, alumni = []) {
     };
   });
 
-  return {
+  const payload = {
     title: String(formData.title || '').trim(),
     domain: String(formData.domain || '').trim(),
     summary: String(formData.summary || '').trim(),
@@ -86,6 +96,22 @@ export function buildProjectPayload(formData, alumni = []) {
     videoUrl: String(formData.videoUrl || '').trim() || null,
     alumniSupports,
   };
+  if (formData.thumbnailStoragePath) {
+    payload.thumbnailStoragePath = String(formData.thumbnailStoragePath).trim();
+  }
+  if (formData.videoStoragePath) {
+    payload.videoStoragePath = String(formData.videoStoragePath).trim();
+  }
+  if (Array.isArray(formData.screenshots)) {
+    payload.screenshots = formData.screenshots.map((s) => ({
+      storagePath: s.storagePath || null,
+      url: s.url || null,
+      fileName: s.fileName || null,
+      mimeType: s.mimeType || null,
+      sizeBytes: s.sizeBytes ?? null,
+    }));
+  }
+  return payload;
 }
 
 export async function listProjects(params = {}) {

@@ -53,7 +53,7 @@ public class CommunityDashboardController {
             @AuthenticationPrincipal VistaraUserPrincipal principal,
             @Valid @RequestBody CommunityDashboardDtos.UpdateCommunityProfileRequest request
     ) {
-        return ResponseEntity.ok(dashboardService.updateProfile(principal.appUserId(), request));
+        return ResponseEntity.ok(dashboardService.updateProfile(principal, request));
     }
 
     // --- Memberships & Roster ---

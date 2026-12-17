@@ -123,6 +123,92 @@ class SecurityJwtWebMvcTest {
                 .andExpect(jsonPath("$.path").value("/api/v1/probe/me"));
     }
 
+    @Test
+    void rejectsDeletedStudentAndAlumniWith403AccountDeletedAndStoredReason() throws Exception {
+        UUID studentSub = UUID.fromString("33333333-3333-3333-3333-333333333333");
+        Jwt studentJwt = new Jwt(
+                "deleted-student-token",
+                Instant.now(),
+                Instant.now().plusSeconds(300),
+                Map.of("alg", "ES256", "kid", "ec-key-1"),
+                Map.of("sub", studentSub.toString(), "aud", List.of("authenticated"))
+        );
+        AppUser deletedStudent = new AppUser();
+        deletedStudent.setId(UUID.randomUUID());
+        deletedStudent.setSupabaseUserId(studentSub);
+        deletedStudent.setEmail("deleted.student@biet.edu");
+        deletedStudent.setFullName("Deleted Student");
+        deletedStudent.setRole(UserRole.STUDENT);
+        deletedStudent.setAccountStatus(AccountStatus.ACTIVE);
+        deletedStudent.setDeletedAt(Instant.now());
+        deletedStudent.setDeletionReason("Violated campus conduct policy.");
+
+        when(jwtDecoder.decode("deleted-student-token")).thenReturn(studentJwt);
+        when(appUserRepository.findBySupabaseUserId(studentSub)).thenReturn(Optional.of(deletedStudent));
+
+        mockMvc.perform(get("/api/v1/probe/me")
+                        .header("Authorization", "Bearer deleted-student-token"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("ACCOUNT_DELETED"))
+                .andExpect(jsonPath("$.message").value("Your Vistara account has been deactivated by an administrator."))
+                .andExpect(jsonPath("$.reason").value("Violated campus conduct policy."));
+
+        UUID alumniSub = UUID.fromString("44444444-4444-4444-4444-444444444444");
+        Jwt alumniJwt = new Jwt(
+                "deleted-alumni-token",
+                Instant.now(),
+                Instant.now().plusSeconds(300),
+                Map.of("alg", "ES256", "kid", "ec-key-1"),
+                Map.of("sub", alumniSub.toString(), "aud", List.of("authenticated"))
+        );
+        AppUser deletedAlumni = new AppUser();
+        deletedAlumni.setId(UUID.randomUUID());
+        deletedAlumni.setSupabaseUserId(alumniSub);
+        deletedAlumni.setEmail("deleted.alumni@biet.edu");
+        deletedAlumni.setFullName("Deleted Alumni");
+        deletedAlumni.setRole(UserRole.ALUMNI);
+        deletedAlumni.setAccountStatus(AccountStatus.ACTIVE);
+        deletedAlumni.setDeletedAt(Instant.now());
+        deletedAlumni.setDeletionReason("Duplicate alumni account deactivated.");
+
+        when(jwtDecoder.decode("deleted-alumni-token")).thenReturn(alumniJwt);
+        when(appUserRepository.findBySupabaseUserId(alumniSub)).thenReturn(Optional.of(deletedAlumni));
+
+        mockMvc.perform(get("/api/v1/probe/me")
+                        .header("Authorization", "Bearer deleted-alumni-token"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("ACCOUNT_DELETED"))
+                .andExpect(jsonPath("$.reason").value("Duplicate alumni account deactivated."));
+
+        // Another authenticated user's token only resolves their own active account, never another user's deletion reason
+        UUID otherSub = UUID.fromString("55555555-5555-5555-5555-555555555555");
+        Jwt otherJwt = new Jwt(
+                "other-active-token",
+                Instant.now(),
+                Instant.now().plusSeconds(300),
+                Map.of("alg", "ES256", "kid", "ec-key-1"),
+                Map.of("sub", otherSub.toString(), "aud", List.of("authenticated"))
+        );
+        AppUser otherUser = new AppUser();
+        otherUser.setId(UUID.randomUUID());
+        otherUser.setSupabaseUserId(otherSub);
+        otherUser.setEmail("active.other@biet.edu");
+        otherUser.setFullName("Active Other");
+        otherUser.setRole(UserRole.STUDENT);
+        otherUser.setAccountStatus(AccountStatus.ACTIVE);
+
+        when(jwtDecoder.decode("other-active-token")).thenReturn(otherJwt);
+        when(appUserRepository.findBySupabaseUserId(otherSub)).thenReturn(Optional.of(otherUser));
+
+        mockMvc.perform(get("/api/v1/probe/me")
+                        .header("Authorization", "Bearer other-active-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sub").value(otherSub.toString()))
+                .andExpect(jsonPath("$.reason").doesNotExist());
+    }
+
     @RestController
     @RequestMapping("/api/v1/probe")
     static class ProtectedProbeController {

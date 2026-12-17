@@ -39,6 +39,11 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
+  servlet:
+    multipart:
+      max-file-size: 15MB
+      max-request-size: 16MB
+
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
@@ -81,6 +86,10 @@ vistara:
   supabase:
     url: ${SUPABASE_URL:}
     service-role-key: ${SUPABASE_SERVICE_ROLE_KEY:}
+  storage:
+    public-bucket: ${VISTARA_STORAGE_PUBLIC_BUCKET:vistara-public}
+    private-bucket: ${VISTARA_STORAGE_PRIVATE_BUCKET:vistara-private}
+    signed-url-ttl-seconds: ${VISTARA_STORAGE_SIGNED_URL_TTL_SECONDS:120}
   admin:
     bootstrap:
       enabled: ${VISTARA_ADMIN_BOOTSTRAP_ENABLED:false}

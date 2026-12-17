@@ -87,6 +87,9 @@ public class StudentProfile {
     @Column(name = "resume_size_bytes")
     private Long resumeSizeBytes;
 
+    @Column(name = "allow_alumni_resume_access", nullable = false)
+    private boolean allowAlumniResumeAccess = false;
+
     @Column(name = "looking_for_team", nullable = false)
     private boolean lookingForTeam = false;
 

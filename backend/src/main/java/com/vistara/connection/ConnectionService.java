@@ -6,6 +6,7 @@ import com.vistara.common.exception.ForbiddenException;
 import com.vistara.common.exception.ResourceNotFoundException;
 import com.vistara.connection.dto.ConnectionDtos;
 import com.vistara.notification.NotificationService;
+import com.vistara.notification.NotificationType;
 import com.vistara.profile.AlumniProfile;
 import com.vistara.profile.AlumniProfileRepository;
 import com.vistara.profile.StudentProfile;
@@ -171,7 +172,7 @@ public class ConnectionService {
 
         notificationService.notifyUser(
                 recipient.getId(),
-                "connection_request",
+                NotificationType.CONNECTION_REQUEST.name(),
                 "New connection request",
                 requester.getFullName() + " sent you a connection request.",
                 requester.getId(),
@@ -246,7 +247,7 @@ public class ConnectionService {
 
         notificationService.notifyUser(
                 requester.getId(),
-                "connection_accepted",
+                NotificationType.CONNECTION_ACCEPTED.name(),
                 "Connection request accepted",
                 accepter.getFullName() + " accepted your connection request.",
                 accepter.getId(),

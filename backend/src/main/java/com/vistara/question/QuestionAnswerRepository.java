@@ -18,4 +18,6 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
     List<QuestionAnswer> findPublishedByQuestionId(UUID questionId);
 
     Optional<QuestionAnswer> findByIdAndStatus(UUID id, QuestionStatus status);
+
+    long countByStatus(QuestionStatus status);
 }

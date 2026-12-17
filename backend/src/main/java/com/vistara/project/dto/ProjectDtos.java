@@ -2,6 +2,7 @@ package com.vistara.project.dto;
 
 import com.vistara.project.AlumniSupportRole;
 import com.vistara.project.ProjectAlumniSupport;
+import com.vistara.project.ProjectScreenshot;
 import com.vistara.user.UserRole;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -23,6 +24,35 @@ public final class ProjectDtos {
             @Size(max = 150) String alumniName,
             @NotNull(message = "Support role is required.") AlumniSupportRole supportRole
     ) {
+    }
+
+    public record ScreenshotInput(
+            String storagePath,
+            @Size(max = 2000) String url,
+            @Size(max = 255) String fileName,
+            @Size(max = 120) String mimeType,
+            Long sizeBytes
+    ) {
+    }
+
+    public record ScreenshotDto(
+            UUID id,
+            String url,
+            String fileName,
+            String mimeType,
+            Long sizeBytes,
+            int displayOrder
+    ) {
+        public static ScreenshotDto from(ProjectScreenshot s) {
+            return new ScreenshotDto(
+                    s.getId(),
+                    s.getUrl(),
+                    s.getFileName(),
+                    s.getMimeType(),
+                    s.getSizeBytes(),
+                    s.getDisplayOrder()
+            );
+        }
     }
 
     public record CreateProjectRequest(
@@ -58,12 +88,31 @@ public final class ProjectDtos {
             @Size(max = 2000)
             String thumbnailUrl,
 
+            @Size(max = 500)
+            String thumbnailStoragePath,
+
             @Size(max = 2000)
             String videoUrl,
+
+            @Size(max = 500)
+            String videoStoragePath,
+
+            @Valid
+            List<ScreenshotInput> screenshots,
 
             @Valid
             List<AlumniSupportCreditRequest> alumniSupports
     ) {
+        public CreateProjectRequest(
+                String title, String domain, String summary, String description,
+                List<String> techStack, List<String> teamMembers,
+                String githubUrl, String deploymentUrl,
+                String thumbnailUrl, String videoUrl,
+                List<AlumniSupportCreditRequest> alumniSupports
+        ) {
+            this(title, domain, summary, description, techStack, teamMembers,
+                    githubUrl, deploymentUrl, thumbnailUrl, null, videoUrl, null, List.of(), alumniSupports);
+        }
     }
 
     public record UpdateProjectRequest(
@@ -99,12 +148,31 @@ public final class ProjectDtos {
             @Size(max = 2000)
             String thumbnailUrl,
 
+            @Size(max = 500)
+            String thumbnailStoragePath,
+
             @Size(max = 2000)
             String videoUrl,
+
+            @Size(max = 500)
+            String videoStoragePath,
+
+            @Valid
+            List<ScreenshotInput> screenshots,
 
             @Valid
             List<AlumniSupportCreditRequest> alumniSupports
     ) {
+        public UpdateProjectRequest(
+                String title, String domain, String summary, String description,
+                List<String> techStack, List<String> teamMembers,
+                String githubUrl, String deploymentUrl,
+                String thumbnailUrl, String videoUrl,
+                List<AlumniSupportCreditRequest> alumniSupports
+        ) {
+            this(title, domain, summary, description, techStack, teamMembers,
+                    githubUrl, deploymentUrl, thumbnailUrl, null, videoUrl, null, null, alumniSupports);
+        }
     }
 
     public record AlumniSupportUpsertRequest(
@@ -154,6 +222,7 @@ public final class ProjectDtos {
             String domain,
             String thumbnailUrl,
             String videoUrl,
+            List<ScreenshotDto> screenshots,
             String summary,
             String description,
             List<String> techStack,
@@ -167,5 +236,16 @@ public final class ProjectDtos {
             Instant createdAt,
             Instant updatedAt
     ) {
+        public ProjectResponse(
+                UUID id, UUID ownerId, String ownerName, UserRole ownerRole, String ownerAvatarUrl,
+                String title, String domain, String thumbnailUrl, String videoUrl,
+                String summary, String description, List<String> techStack, List<String> teamMembers,
+                String githubUrl, String deploymentUrl, long likesCount, boolean likedByViewer,
+                boolean owner, List<AlumniSupportDto> alumniSupports, Instant createdAt, Instant updatedAt
+        ) {
+            this(id, ownerId, ownerName, ownerRole, ownerAvatarUrl, title, domain,
+                    thumbnailUrl, videoUrl, List.of(), summary, description, techStack, teamMembers,
+                    githubUrl, deploymentUrl, likesCount, likedByViewer, owner, alumniSupports, createdAt, updatedAt);
+        }
     }
 }

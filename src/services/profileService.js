@@ -116,6 +116,10 @@ export function mapCertificateFromBackend(cert) {
     issuer: cert.issuer || '',
     credentialUrl,
     url: credentialUrl,
+    hasFile: Boolean(cert.hasFile),
+    fileName: cert.fileName || '',
+    mimeType: cert.mimeType || '',
+    sizeBytes: cert.sizeBytes ?? null,
     issueDate: cert.issueDate || '',
     createdAt: cert.createdAt || '',
   };
@@ -193,12 +197,20 @@ export function buildAlumniUpdateRequest(source = {}, branches = []) {
 }
 
 export function buildCreateCertificateRequest(cert = {}) {
-  return {
+  const payload = {
     title: normalizeNullableText(cert.title) || '',
     issuer: normalizeNullableText(cert.issuer) || '',
     credentialUrl: normalizeNullableText(cert.credentialUrl ?? cert.url),
     issueDate: normalizeNullableIsoDate(cert.issueDate),
   };
+  const storagePath = normalizeNullableText(cert.storagePath);
+  if (storagePath) {
+    payload.storagePath = storagePath;
+    payload.fileName = normalizeNullableText(cert.fileName);
+    payload.mimeType = normalizeNullableText(cert.mimeType);
+    payload.sizeBytes = cert.sizeBytes ?? null;
+  }
+  return payload;
 }
 
 export function buildCreateExperienceRequest(exp = {}) {
@@ -236,6 +248,10 @@ export function mapStudentProfileDetail(dto) {
     portfolioUrl: dto.portfolioUrl || '',
     resumeUrl: dto.resumeUrl || '',
     resumeName: dto.resumeFileName || '',
+    resumeFileName: dto.resumeFileName || '',
+    resumeSizeBytes: dto.resumeSizeBytes ?? null,
+    hasResume: Boolean(dto.hasResume || dto.resumeFileName),
+    allowAlumniResumeAccess: Boolean(dto.allowAlumniResumeAccess),
     lookingForTeam: Boolean(dto.lookingForTeam),
     preferredTrack: dto.preferredTrack || '',
     teammateDeadline: dto.teammateDeadline || '',
@@ -316,6 +332,12 @@ export async function addStudentExperience(payload) {
 
 export async function deleteStudentExperience(expId) {
   return apiClient.delete(`/profiles/student/me/experiences/${expId}`);
+}
+
+export async function updateStudentResumeSharing(allowAlumniAccess) {
+  return apiClient.patch('/profiles/student/me/resume-sharing', {
+    allowAlumniAccess: Boolean(allowAlumniAccess),
+  });
 }
 
 export async function getStudentProfileById(id) {

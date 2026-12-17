@@ -9,6 +9,10 @@ import com.vistara.community.dto.CommunitySummaryResponse;
 import com.vistara.meta.Branch;
 import com.vistara.meta.BranchRepository;
 import com.vistara.notification.NotificationService;
+import com.vistara.notification.NotificationType;
+import com.vistara.security.VistaraUserPrincipal;
+import com.vistara.storage.StorageAssetCategory;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +45,7 @@ public class CommunityDashboardService {
     private final BranchRepository branchRepository;
     private final AppUserRepository appUserRepository;
     private final NotificationService notificationService;
+    private final StorageService storageService;
 
     @Transactional(readOnly = true)
     public CommunityDashboardDtos.DashboardResponse getDashboard(UUID communityAccountUserId) {
@@ -102,15 +107,31 @@ public class CommunityDashboardService {
 
     @Transactional
     public CommunitySummaryResponse updateProfile(
-            UUID communityAccountUserId,
+            VistaraUserPrincipal principal,
             CommunityDashboardDtos.UpdateCommunityProfileRequest req
     ) {
-        Community c = requireOwnedCommunity(communityAccountUserId);
+        Community c = requireOwnedCommunity(principal.appUserId());
         Branch branch = null;
         if (StringUtils.hasText(req.branchCode())) {
             branch = branchRepository.findById(req.branchCode().trim())
                     .orElseThrow(() -> new BadRequestException("INVALID_BRANCH", "Unknown branch code: " + req.branchCode()));
         }
+
+        String oldLogoPath = c.getLogoStoragePath();
+        String oldBannerPath = c.getBannerStoragePath();
+
+        ResolvedBranding resolvedLogo = resolveBrandingAsset(
+                principal,
+                req.logoStoragePath(),
+                req.logoUrl(),
+                StorageAssetCategory.COMMUNITY_LOGO
+        );
+        ResolvedBranding resolvedBanner = resolveBrandingAsset(
+                principal,
+                req.bannerStoragePath(),
+                req.bannerUrl(),
+                StorageAssetCategory.COMMUNITY_BANNER
+        );
 
         c.setName(req.name().trim());
         c.getAccountUser().setFullName(req.name().trim());
@@ -121,16 +142,54 @@ public class CommunityDashboardService {
         c.setDescription(req.description().trim());
         c.setPurpose(trimToNull(req.purpose()));
         c.setProposedActivities(trimToNull(req.proposedActivities()));
-        c.setLogoUrl(trimToNull(req.logoUrl()));
-        c.setBannerUrl(trimToNull(req.bannerUrl()));
+        c.setLogoUrl(resolvedLogo.url());
+        c.setLogoStoragePath(resolvedLogo.storagePath());
+        c.setBannerUrl(resolvedBanner.url());
+        c.setBannerStoragePath(resolvedBanner.storagePath());
         c.setTags(sanitizeList(req.tags()));
 
-        Community saved = communityRepository.save(c);
+        Community saved = communityRepository.saveAndFlush(c);
+
+        if (StringUtils.hasText(oldLogoPath)
+                && !oldLogoPath.equals(resolvedLogo.storagePath())
+                && !communityRepository.existsByLogoStoragePathAndIdNot(oldLogoPath, saved.getId())) {
+            storageService.deleteObjectQuietly(false, oldLogoPath);
+        }
+        if (StringUtils.hasText(oldBannerPath)
+                && !oldBannerPath.equals(resolvedBanner.storagePath())
+                && !communityRepository.existsByBannerStoragePathAndIdNot(oldBannerPath, saved.getId())) {
+            storageService.deleteObjectQuietly(false, oldBannerPath);
+        }
+
         recordActivity(saved, "Profile", "Updated community profile", "Updated details for " + saved.getName());
         long membersCount = membershipRepository.countByCommunityIdAndApplicationStatus(
                 saved.getId(), MembershipApplicationStatus.APPROVED
         );
         return CommunitySummaryResponse.from(saved, membersCount, "OWNER");
+    }
+
+    private record ResolvedBranding(String url, String storagePath) {
+    }
+
+    private ResolvedBranding resolveBrandingAsset(
+            VistaraUserPrincipal principal,
+            String rawStoragePath,
+            String rawUrl,
+            StorageAssetCategory category
+    ) {
+        String storagePath = trimToNull(rawStoragePath);
+        if (storagePath != null) {
+            String normalizedPath = StorageService.validateOwnedStoragePath(storagePath, principal);
+            String expectedPrefix = category.getFolder() + "/";
+            if (!normalizedPath.startsWith(expectedPrefix)) {
+                throw new BadRequestException(
+                        "INVALID_STORAGE_PATH",
+                        "Storage path must belong to " + expectedPrefix
+                );
+            }
+            return new ResolvedBranding(storageService.buildPublicUrl(normalizedPath), normalizedPath);
+        }
+        return new ResolvedBranding(trimToNull(rawUrl), null);
     }
 
     // --- Membership Applications & Roster ---
@@ -303,6 +362,7 @@ public class CommunityDashboardService {
                 ? announcementRepository.findByIdAndCommunityId(existingId, c.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Announcement not found."))
                 : new CommunityInternalAnnouncement();
+        CommunityInternalAnnouncement.Status previousStatus = existingId != null ? a.getStatus() : null;
 
         a.setCommunity(c);
         a.setTitle(req.title().trim());
@@ -313,6 +373,29 @@ public class CommunityDashboardService {
         a.setPinned(req.pinned());
 
         CommunityInternalAnnouncement saved = announcementRepository.save(a);
+        boolean newlyPublished = saved.getStatus() == CommunityInternalAnnouncement.Status.PUBLISHED
+                && (existingId == null || previousStatus != CommunityInternalAnnouncement.Status.PUBLISHED);
+        if (newlyPublished) {
+            List<UUID> memberIds = membershipRepository.findActiveApprovedStudentUserIdsByCommunityId(c.getId());
+            if (!memberIds.isEmpty()) {
+                String title = c.getName() + ": " + saved.getTitle();
+                if (title.length() > 180) {
+                    title = title.substring(0, 177) + "...";
+                }
+                String desc = saved.getContent().length() > 160
+                        ? saved.getContent().substring(0, 157) + "..."
+                        : saved.getContent();
+                notificationService.notifyUsersBatch(
+                        memberIds,
+                        NotificationType.OFFICIAL_ANNOUNCEMENT.name(),
+                        title,
+                        desc,
+                        communityAccountUserId,
+                        c.getId(),
+                        "/communities/" + c.getId()
+                );
+            }
+        }
         recordActivity(c, "Announcement", existingId != null ? "Updated announcement" : "Published announcement", saved.getTitle());
         return CommunityDashboardDtos.AnnouncementDto.from(saved);
     }

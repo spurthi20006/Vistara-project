@@ -12,8 +12,10 @@ import com.vistara.project.ProjectAlumniSupportRepository;
 import com.vistara.project.ProjectLike;
 import com.vistara.project.ProjectLikeRepository;
 import com.vistara.project.ProjectRepository;
+import com.vistara.project.ProjectScreenshotRepository;
 import com.vistara.project.ProjectService;
 import com.vistara.project.dto.ProjectDtos;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -34,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,9 +46,11 @@ class ProjectServiceTest {
     @Mock private ProjectRepository projectRepository;
     @Mock private ProjectAlumniSupportRepository supportRepository;
     @Mock private ProjectLikeRepository likeRepository;
+    @Mock private ProjectScreenshotRepository screenshotRepository;
     @Mock private AppUserRepository appUserRepository;
     @Mock private AlumniProfileRepository alumniProfileRepository;
     @Mock private NotificationService notificationService;
+    @Mock private StorageService storageService;
 
     private ProjectService projectService;
 
@@ -55,9 +60,11 @@ class ProjectServiceTest {
                 projectRepository,
                 supportRepository,
                 likeRepository,
+                screenshotRepository,
                 appUserRepository,
                 alumniProfileRepository,
-                notificationService
+                notificationService,
+                storageService
         );
     }
 
@@ -106,7 +113,7 @@ class ProjectServiceTest {
 
         verify(notificationService).notifyUser(
                 eq(alumniId),
-                eq("project_interaction"),
+                eq("PROJECT_INTERACTION"),
                 eq("Credited on \"StudySync AI\""),
                 any(),
                 eq(studentId),
@@ -175,15 +182,24 @@ class ProjectServiceTest {
         assertThat(likedResp.liked()).isTrue();
         assertThat(likedResp.likesCount()).isEqualTo(1L);
         verify(notificationService).notifyUser(
-                eq(ownerId), eq("engagement"), eq("New like on \"CampusPulse\""),
+                eq(ownerId), eq("ENGAGEMENT"), eq("New like on \"CampusPulse\""),
                 any(), eq(alumniId), eq(null), eq("/projects/" + projectId)
+        );
+
+        // Re-liking after an unlike does not emit a duplicate notification
+        when(notificationService.existsForRecipientAndActorAndTarget(
+                eq(ownerId), any(), eq(alumniId), eq("/projects/" + projectId)
+        )).thenReturn(true);
+        projectService.toggleLike(projectId, alumniId);
+        verify(notificationService, times(1)).notifyUser(
+                eq(ownerId), eq("ENGAGEMENT"), any(), any(), eq(alumniId), any(), any()
         );
 
         // Self-like does not notify
         when(likeRepository.existsById(new ProjectLike.ProjectLikeId(projectId, ownerId))).thenReturn(false);
         when(likeRepository.countByIdProjectId(projectId)).thenReturn(2L);
         projectService.toggleLike(projectId, ownerId);
-        verify(notificationService, never()).notifyUser(eq(ownerId), eq("engagement"), any(), any(), eq(ownerId), any(), any());
+        verify(notificationService, never()).notifyUser(eq(ownerId), eq("ENGAGEMENT"), any(), any(), eq(ownerId), any(), any());
 
         // Non-owner alumni can join / update support role; owner alumni cannot
         when(alumniProfileRepository.findWithUserAndBranchByUserId(alumniId))
@@ -194,8 +210,20 @@ class ProjectServiceTest {
         projectService.upsertAlumniSupport(projectId, alumniId, new ProjectDtos.AlumniSupportUpsertRequest(AlumniSupportRole.GUIDED_BY));
         verify(supportRepository).save(any(ProjectAlumniSupport.class));
         verify(notificationService).notifyUser(
-                eq(ownerId), eq("project_interaction"), eq("Guided by Ananya"),
+                eq(ownerId), eq("PROJECT_INTERACTION"), eq("Guided by Ananya"),
                 any(), eq(alumniId), eq(null), eq("/projects/" + projectId)
+        );
+
+        // Updating an existing alumni support role does not send duplicate notifications
+        ProjectAlumniSupport existingSupport = new ProjectAlumniSupport();
+        existingSupport.setProject(project);
+        existingSupport.setAlumniUser(alumni);
+        existingSupport.setSupportRole(AlumniSupportRole.GUIDED_BY);
+        when(supportRepository.findByProjectIdAndAlumniUserId(projectId, alumniId))
+                .thenReturn(Optional.of(existingSupport));
+        projectService.upsertAlumniSupport(projectId, alumniId, new ProjectDtos.AlumniSupportUpsertRequest(AlumniSupportRole.MENTORED_BY));
+        verify(notificationService, times(1)).notifyUser(
+                eq(ownerId), eq("PROJECT_INTERACTION"), any(), any(), eq(alumniId), any(), any()
         );
 
         Project alumniOwned = project(UUID.randomUUID(), alumni, "AlumniProj");

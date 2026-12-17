@@ -135,7 +135,7 @@ function createAuthHarness({ adminAccounts = [], students = [], alumni = [], com
 
   const resolveAdminRoute = () => {
     const currentUser = readSession();
-    if (!currentUser) return { allowed: false, redirectTo: '/admin/login' };
+    if (!currentUser) return { allowed: false, redirectTo: '/login' };
     if (currentUser.role !== 'admin') {
       return {
         allowed: false,
@@ -231,10 +231,10 @@ test('Phase 7 cases 1-13: Admin login, role rejection, route protection, refresh
     communities: [{ email: 'systems.guild@vistara.edu.in' }],
   });
 
-  // 6. Unauthenticated access to /admin redirects to /admin/login
+  // 6. Unauthenticated access to /admin redirects to /login
   assert.deepEqual(harness.resolveAdminRoute(), {
     allowed: false,
-    redirectTo: '/admin/login',
+    redirectTo: '/login',
   });
 
   // 2. Invalid credentials rejected
@@ -288,7 +288,7 @@ test('Phase 7 cases 1-13: Admin login, role rejection, route protection, refresh
   assert.equal(harness.readSession(), null);
   assert.deepEqual(harness.resolveAdminRoute(), {
     allowed: false,
-    redirectTo: '/admin/login',
+    redirectTo: '/login',
   });
 
   // 7 & 10. Existing member login works & direct URL access to /admin by non-admin is blocked
@@ -328,27 +328,21 @@ test('Phase 7 cases 1-13: Admin login, role rejection, route protection, refresh
   );
 });
 
-test('UI source files enforce role restrictions, navigation items, and subtle login link', () => {
+test('UI source files enforce role restrictions, navigation items, and unified login', () => {
   const loginPage = readSource('src/pages/LoginPage.jsx');
   const registerPage = readSource('src/pages/RegisterPage.jsx');
-  const adminLoginPage = readSource('src/pages/AdminLoginPage.jsx');
   const adminDashboardPage = readSource('src/pages/AdminDashboardPage.jsx');
   const appJsx = readSource('src/App.jsx');
 
-  // LoginPage has subtle Admin Login link and NO admin option in public role dropdown
-  assert.ok(loginPage.includes('/admin/login'));
+  // LoginPage uses unified login (redirects admin to /admin) and NO admin option in public role dropdown
+  assert.ok(loginPage.includes("'/admin'"));
+  assert.equal(loginPage.includes('/admin/login'), false);
   assert.equal(/<option\s+value="admin"/i.test(loginPage), false);
 
   // RegisterPage has NO admin option or admin registration
   assert.equal(/<option\s+value="admin"/i.test(registerPage), false);
 
-  // AdminLoginPage has Sign In as Admin, PasswordField toggle, Back to Member Login, and NO role selector
-  assert.ok(adminLoginPage.includes('Sign In as Admin'));
-  assert.ok(adminLoginPage.includes('PasswordField'));
-  assert.ok(adminLoginPage.includes('Back to Member Login'));
-  assert.equal(/<select/i.test(adminLoginPage), false);
-
-  // App.jsx protects /admin and registers /admin/login
+  // App.jsx protects /admin and redirects /admin/login to /login
   assert.ok(appJsx.includes('path="/admin/login"'));
   assert.ok(appJsx.includes('path="/admin"'));
   assert.ok(appJsx.includes('AdminProtectedRoute'));

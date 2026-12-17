@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
+import { normalizeAlumniVerificationStatus } from '../utils/alumniVerification';
 import {
   normalizeHttpUrl,
   validateLinkedInUrl,
@@ -11,6 +12,12 @@ import {
   formatFileSize,
   dataUrlToBlobUrl,
 } from '../utils/professionalLinks';
+import {
+  STORAGE_LIMITS,
+  getStudentResumeDownloadUrl,
+  openFreshSignedDownload,
+  validateClientFile,
+} from '../services/storageService';
 import './ProfessionalLinksSection.css';
 
 function LinkedInIcon() {
@@ -58,16 +65,33 @@ export function ProfessionalLinksSection({
   isLoading = false,
   onSaved,
 }) {
-  const { updateProfessionalLinks, uploadStudentResume } = useAppData();
+  const {
+    currentUser,
+    updateProfessionalLinks,
+    uploadStudentResume,
+    deleteStudentResume,
+    updateStudentResumeSharing,
+  } = useAppData();
   const { showToast } = useToast();
 
   const savedLinkedin = (profile?.linkedinUrl || '').trim();
   const savedGithub = (profile?.githubUrl || '').trim();
   const savedPortfolio = (profile?.portfolioUrl || '').trim();
   const savedResumeUrl = (profile?.resumeUrl || '').trim();
-  const savedResumeName = (profile?.resumeName || '').trim();
-  const savedResumeSize = Number(profile?.resumeSize || 0);
+  const savedResumeName = (profile?.resumeFileName || profile?.resumeName || '').trim();
+  const savedResumeSize = Number(profile?.resumeSizeBytes ?? profile?.resumeSize ?? 0);
+  const hasPrivateResume = Boolean(profile?.hasResume || savedResumeName);
   const isSavedResumeExternal = /^https?:\/\//i.test(savedResumeUrl);
+  const allowAlumniResumeAccess = Boolean(profile?.allowAlumniResumeAccess);
+  const canViewerAccessPrivateResume = Boolean(
+    isOwner ||
+      currentUser?.role === 'admin' ||
+      (currentUser?.role === 'alumni' &&
+        normalizeAlumniVerificationStatus(currentUser) === 'APPROVED' &&
+        allowAlumniResumeAccess)
+  );
+  const isStudentOwner = Boolean(isOwner && currentUser?.role === 'student');
+  const [sharingState, setSharingState] = useState({ inProgress: false, error: '' });
 
   const [isEditing, setIsEditing] = useState(false);
   const [draftLinkedin, setDraftLinkedin] = useState(savedLinkedin);
@@ -200,8 +224,123 @@ export function ProfessionalLinksSection({
     !saveState.inProgress;
 
   const hasSavedAny = Boolean(
-    savedLinkedin || savedGithub || (showResume && savedResumeUrl) || savedPortfolio
+    savedLinkedin ||
+      savedGithub ||
+      (showResume && ((canViewerAccessPrivateResume && hasPrivateResume) || savedResumeUrl)) ||
+      savedPortfolio
   );
+
+  const handleToggleResumeSharing = async (event) => {
+    if (!isStudentOwner || sharingState.inProgress) return;
+    const nextValue = Boolean(event.target.checked);
+    setSharingState({ inProgress: true, error: '' });
+    try {
+      const res = await updateStudentResumeSharing(nextValue);
+      setSharingState({ inProgress: false, error: '' });
+      if (onSaved && profile) {
+        onSaved({ ...profile, allowAlumniResumeAccess: Boolean(res?.allowAlumniAccess) });
+      }
+      showToast({
+        type: 'success',
+        title: nextValue ? 'Resume sharing enabled' : 'Resume sharing disabled',
+        message: nextValue
+          ? 'Approved Alumni can now view and download your resume.'
+          : 'Your resume is now private to you and Administrators.',
+      });
+    } catch (err) {
+      const msg = err?.message || 'Unable to update resume sharing preference.';
+      setSharingState({ inProgress: false, error: msg });
+      showToast({ type: 'error', title: 'Update failed', message: msg });
+    }
+  };
+
+  const handleResumeFileSelect = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !isOwner || !profile?.id) return;
+
+    const validationErr = validateClientFile(file, 'RESUME');
+    if (validationErr) {
+      setUploadState({
+        inProgress: false,
+        progress: 0,
+        fileName: file.name,
+        fileSize: file.size,
+        error: validationErr,
+        lastFile: null,
+      });
+      showToast({ type: 'error', title: 'Invalid resume file', message: validationErr });
+      return;
+    }
+
+    setUploadState({
+      inProgress: true,
+      progress: 0,
+      fileName: file.name,
+      fileSize: file.size,
+      error: '',
+      lastFile: file,
+    });
+
+    try {
+      const updated = await uploadStudentResume(profile.id, file, {
+        onProgress: (pct) => setUploadState((prev) => ({ ...prev, progress: pct })),
+      });
+      setUploadState({
+        inProgress: false,
+        progress: 100,
+        fileName: updated?.resumeFileName || file.name,
+        fileSize: updated?.resumeSizeBytes ?? file.size,
+        error: '',
+        lastFile: null,
+      });
+      if (onSaved) onSaved(updated);
+      showToast({
+        type: 'success',
+        title: 'Resume uploaded',
+        message: `${file.name} is saved privately.`,
+      });
+    } catch (err) {
+      const message = err?.message || 'Unable to upload resume.';
+      setUploadState((prev) => ({ ...prev, inProgress: false, progress: 0, error: message }));
+      showToast({ type: 'error', title: 'Resume upload failed', message });
+    }
+  };
+
+  const handleViewPrivateResume = async () => {
+    if (!canViewerAccessPrivateResume || !profile?.id) return;
+    try {
+      await openFreshSignedDownload(() => getStudentResumeDownloadUrl(profile.id));
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Unable to open resume',
+        message: err?.message || 'Please try again.',
+      });
+    }
+  };
+
+  const handleDeletePrivateResume = async () => {
+    if (!isOwner || !profile?.id || uploadState.inProgress) return;
+    setUploadState((prev) => ({ ...prev, inProgress: true, error: '' }));
+    try {
+      const updated = await deleteStudentResume(profile.id);
+      setUploadState({
+        inProgress: false,
+        progress: 0,
+        fileName: '',
+        fileSize: 0,
+        error: '',
+        lastFile: null,
+      });
+      if (onSaved) onSaved(updated);
+      showToast({ type: 'info', title: 'Resume removed', message: 'Your resume PDF was deleted.' });
+    } catch (err) {
+      const message = err?.message || 'Unable to delete resume.';
+      setUploadState((prev) => ({ ...prev, inProgress: false, error: message }));
+      showToast({ type: 'error', title: 'Delete failed', message });
+    }
+  };
 
   // Read-only viewers see nothing if the student hasn't filled in any Professional Links
   if (!isOwner && !isLoading && !hasSavedAny) {
@@ -385,19 +524,96 @@ export function ProfessionalLinksSection({
               Resume (PDF Upload)
             </span>
             <div className="pro-resume-box" aria-labelledby="pro-resume-label">
-              <div className="pro-resume-btn-row">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  disabled
-                  aria-disabled="true"
-                >
-                  Upload Resume (Coming Soon)
-                </button>
-                <span className="pro-links-helper">
-                  Resume file storage is deferred and will be enabled in a future phase. You can still share a link in your Portfolio URL below.
-                </span>
+              <div className="pro-resume-btn-row" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                <label className={`btn btn-outline btn-sm ${uploadState.inProgress ? 'is-disabled' : ''}`}>
+                  <span>{hasPrivateResume ? 'Replace Resume PDF' : 'Upload Resume PDF'}</span>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={STORAGE_LIMITS.RESUME.accept}
+                    className="sr-only"
+                    disabled={uploadState.inProgress}
+                    onChange={handleResumeFileSelect}
+                  />
+                </label>
+                {hasPrivateResume && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={uploadState.inProgress}
+                      onClick={() => void handleViewPrivateResume()}
+                    >
+                      View Resume
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={uploadState.inProgress}
+                      onClick={() => void handleDeletePrivateResume()}
+                    >
+                      Delete Resume
+                    </button>
+                  </>
+                )}
               </div>
+              {uploadState.inProgress && (
+                <p className="pro-links-helper" role="status" style={{ marginTop: '0.4rem' }}>
+                  Uploading {uploadState.fileName || 'resume'}… {uploadState.progress}%
+                </p>
+              )}
+              {!uploadState.inProgress && hasPrivateResume && (
+                <p className="pro-links-helper" style={{ marginTop: '0.4rem' }}>
+                  Stored privately: <strong>{savedResumeName || 'Resume.pdf'}</strong>
+                  {savedResumeSize > 0 ? ` (${formatFileSize(savedResumeSize)})` : ''}
+                </p>
+              )}
+              {!uploadState.inProgress && !hasPrivateResume && (
+                <span className="pro-links-helper">
+                  {STORAGE_LIMITS.RESUME.description}. Stored privately. Accessible to you, Administrators, and verified Alumni if sharing is enabled.
+                </span>
+              )}
+              {uploadState.error && (
+                <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.35rem' }}>
+                  {uploadState.error}
+                </span>
+              )}
+              {isStudentOwner && (
+                <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-color)' }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: sharingState.inProgress ? 'wait' : 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={allowAlumniResumeAccess}
+                      disabled={sharingState.inProgress}
+                      onChange={handleToggleResumeSharing}
+                      style={{ marginTop: '0.2rem' }}
+                    />
+                    <span>
+                      <strong style={{ display: 'block', fontSize: '0.9rem' }}>
+                        Allow verified Alumni to view and download my resume
+                      </strong>
+                      <span className="pro-links-helper" style={{ display: 'block' }}>
+                        When enabled, Alumni whose accounts have been approved can view and download your resume.
+                      </span>
+                    </span>
+                  </label>
+                  {sharingState.inProgress && (
+                    <span className="pro-links-helper" role="status" style={{ display: 'block', marginTop: '0.25rem' }}>
+                      Saving resume sharing preference…
+                    </span>
+                  )}
+                  {!hasPrivateResume && (
+                    <span className="pro-links-helper" style={{ display: 'block', marginTop: '0.25rem' }}>
+                      You have not uploaded a resume yet. This setting will take effect when a resume is available.
+                    </span>
+                  )}
+                  {sharingState.error && (
+                    <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.25rem' }}>
+                      {sharingState.error}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           )}
@@ -469,25 +685,30 @@ export function ProfessionalLinksSection({
               <span>GitHub</span>
             </a>
           )}
-          {showResume && savedResumeUrl && (
+          {showResume && canViewerAccessPrivateResume && hasPrivateResume && (
+            <button
+              type="button"
+              className="pro-link-btn"
+              onClick={() => void handleViewPrivateResume()}
+            >
+              <ResumeIcon />
+              <span>Resume</span>
+              {(savedResumeName || savedResumeSize > 0) && (
+                <span className="pro-link-meta">
+                  ({[savedResumeName, savedResumeSize > 0 ? formatFileSize(savedResumeSize) : ''].filter(Boolean).join(' · ')})
+                </span>
+              )}
+            </button>
+          )}
+          {showResume && !hasPrivateResume && savedResumeUrl && isSavedResumeExternal && (
             <a
-              href={isSavedResumeExternal ? savedResumeUrl : fileResumeHref}
+              href={savedResumeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              download={
-                isSavedResumeExternal || isPdfResume
-                  ? undefined
-                  : (savedResumeName || 'resume')
-              }
               className="pro-link-btn"
             >
               <ResumeIcon />
               <span>Resume</span>
-              {!isSavedResumeExternal && (savedResumeName || savedResumeSize > 0) && (
-                <span className="pro-link-meta">
-                  ({[savedResumeName, formatFileSize(savedResumeSize)].filter(Boolean).join(' · ')})
-                </span>
-              )}
             </a>
           )}
           {savedPortfolio && (

@@ -13,6 +13,7 @@ import {
   connectionService,
   removeConnectionFromOverview,
 } from '../services/connectionService.js';
+import { useNotifications } from './NotificationContext.jsx';
 
 const ConnectionContext = createContext(null);
 const EMPTY_OVERVIEW = {
@@ -26,6 +27,7 @@ const EMPTY_OVERVIEW = {
 };
 
 export function ConnectionProvider({ currentUser, children }) {
+  const { connectionEventVersion = 0 } = useNotifications();
   const role = currentUser?.role || '';
   const userId = currentUser?.id || '';
   const canManage = Boolean(userId && canManageConnections(role));
@@ -79,6 +81,11 @@ export function ConnectionProvider({ currentUser, children }) {
     void loadConnections();
     return undefined;
   }, [canManage, userId, loadConnections]);
+
+  useEffect(() => {
+    if (!canManage || connectionEventVersion <= 0) return;
+    void loadConnections();
+  }, [canManage, connectionEventVersion, loadConnections]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {

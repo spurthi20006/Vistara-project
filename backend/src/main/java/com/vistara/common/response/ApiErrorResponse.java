@@ -15,13 +15,18 @@ public record ApiErrorResponse(
         String error,
         String message,
         String path,
-        Map<String, String> fieldErrors
+        Map<String, String> fieldErrors,
+        String reason
 ) {
     public static ApiErrorResponse of(int status, String error, String message, String path) {
-        return new ApiErrorResponse(Instant.now(), status, error, message, path, null);
+        return new ApiErrorResponse(Instant.now(), status, error, message, path, null, null);
+    }
+
+    public static ApiErrorResponse withReason(int status, String error, String message, String path, String reason) {
+        return new ApiErrorResponse(Instant.now(), status, error, message, path, null, reason);
     }
 
     public static ApiErrorResponse validation(String message, String path, Map<String, String> fieldErrors) {
-        return new ApiErrorResponse(Instant.now(), 400, "VALIDATION_ERROR", message, path, fieldErrors);
+        return new ApiErrorResponse(Instant.now(), 400, "VALIDATION_ERROR", message, path, fieldErrors, null);
     }
 }

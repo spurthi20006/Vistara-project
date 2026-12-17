@@ -30,6 +30,10 @@ export function ProjectDetailPage() {
   const project = projects.find((item) => item.id === id);
 
   useEffect(() => {
+    void refreshProjects();
+  }, [refreshProjects]);
+
+  useEffect(() => {
     if (id) fetchProjectById(id);
   }, [id, fetchProjectById]);
 
@@ -161,6 +165,25 @@ export function ProjectDetailPage() {
               height="400"
               className="project-detail-hero-img"
             />
+          )}
+
+          {Array.isArray(project.screenshots) && project.screenshots.length > 0 && (
+            <section aria-labelledby="proj-screenshots-heading">
+              <h2 id="proj-screenshots-heading" className="section-subheading">
+                Screenshots ({project.screenshots.length})
+              </h2>
+              <div style={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', marginTop: '0.5rem' }}>
+                {project.screenshots.map((shot, idx) => (
+                  <img
+                    key={shot.id || `shot-${idx}`}
+                    src={shot.url}
+                    alt={shot.fileName || `${project.title} screenshot ${idx + 1}`}
+                    className="project-detail-hero-img"
+                    loading="lazy"
+                  />
+                ))}
+              </div>
+            </section>
           )}
 
           {project.videoUrl && (

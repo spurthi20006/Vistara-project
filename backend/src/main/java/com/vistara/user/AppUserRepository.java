@@ -20,6 +20,8 @@ public interface AppUserRepository extends JpaRepository<AppUser, UUID>, JpaSpec
 
     long countByDeletedAtIsNull();
 
+    long countByDeletedAtIsNotNull();
+
     long countByRoleAndDeletedAtIsNull(UserRole role);
 
     long countByAccountStatusAndDeletedAtIsNull(AccountStatus accountStatus);

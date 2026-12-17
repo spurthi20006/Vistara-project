@@ -310,12 +310,12 @@ test('B1 source integration checks: no mock/DataURL persistence and real APIs wi
   assert.ok(appDataSrc.includes('hydrateUserFromBackend(null)'));
   assert.ok(!appDataSrc.includes('buildStudentUpdateRequest') === false);
 
-  // Ensure deferred uploads do not fake-persist DataURLs
+  // Ensure Phase 15C wired real backend-mediated uploads (no fake DataURLs)
   assert.ok(!myProfileSrc.includes('handleAvatarFileUpload'));
   assert.ok(!myProfileSrc.includes('handleEditResumeFile'));
-  assert.ok(myProfileSrc.includes('Upload Photo (Coming Soon)'));
-  assert.ok(myProfileSrc.includes('Upload Resume (Coming Soon)'));
-  assert.ok(linksSrc.includes('Upload Resume (Coming Soon)'));
+  assert.ok(myProfileSrc.includes('uploadProfileAvatar'));
+  assert.ok(myProfileSrc.includes('uploadStudentResume'));
+  assert.ok(linksSrc.includes('uploadStudentResume'));
   assert.ok(!linksSrc.includes('dataUrlToBlobUrl') || !linksSrc.includes('runResumeUpload('));
 
   // Ensure ProfileDetailPage uses backend profile service and drops mock canViewScopedPost
@@ -327,4 +327,25 @@ test('B1 source integration checks: no mock/DataURL persistence and real APIs wi
   // VisibilitySelector supports valueKey="code" and branches list
   assert.ok(visibilitySrc.includes('valueKey'));
   assert.ok(visibilitySrc.includes('branches'));
+});
+
+test('ProfileDetailPage renders Academic/Profile grid, empty states, Student projects, formatted timestamps, and protects USN', () => {
+  const detailSrc = readSource('src/pages/ProfileDetailPage.jsx');
+  const cssSrc = readSource('src/pages/ProfileDetailPage.css');
+
+  assert.ok(detailSrc.includes('profile-meta-grid'));
+  assert.ok(detailSrc.includes("const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin')"));
+  assert.ok(detailSrc.includes('No bio added yet.'));
+  assert.ok(detailSrc.includes('No skills listed yet.'));
+  assert.ok(detailSrc.includes('No certificates added yet.'));
+  assert.ok(detailSrc.includes('No experience or internships added yet.'));
+  assert.ok(detailSrc.includes('No projects published yet.'));
+  assert.ok(detailSrc.includes('No mentorship topics listed yet.'));
+  assert.ok(detailSrc.includes('No research or project interests listed yet.'));
+  assert.ok(detailSrc.includes('No announcements or guidance posts published yet.'));
+  assert.ok(detailSrc.includes('formatDateTime(post.createdAt)'));
+  assert.ok(detailSrc.includes('to={`/projects/${project.id}`}'));
+  assert.ok(detailSrc.includes("showResume={kind === 'student'}"));
+  assert.ok(cssSrc.includes('.profile-meta-grid'));
+  assert.ok(cssSrc.includes('.profile-projects-grid'));
 });

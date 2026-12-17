@@ -353,17 +353,32 @@ public class HackathonTeamService {
             request.setReviewer(reviewer);
         });
         joinRequestRepository.saveAllAndFlush(pending);
-        for (HackathonJoinRequest request : pending) {
+        String title = notificationType.equals(TEAM_FULL_NOTIFICATION)
+                ? "Hackathon team became full"
+                : "Hackathon team post closed";
+        String targetUrl = teamTarget(post.getId(), false);
+        if (pending.size() == 1) {
             notificationService.notifyUser(
-                    request.getApplicant().getId(),
+                    pending.get(0).getApplicant().getId(),
                     notificationType,
-                    notificationType.equals(TEAM_FULL_NOTIFICATION)
-                            ? "Hackathon team became full"
-                            : "Hackathon team post closed",
+                    title,
                     message,
                     reviewer.getId(),
                     null,
-                    teamTarget(post.getId(), false)
+                    targetUrl
+            );
+        } else {
+            List<UUID> recipientIds = pending.stream()
+                    .map(request -> request.getApplicant().getId())
+                    .toList();
+            notificationService.notifyUsersBatch(
+                    recipientIds,
+                    notificationType,
+                    title,
+                    message,
+                    reviewer.getId(),
+                    null,
+                    targetUrl
             );
         }
     }

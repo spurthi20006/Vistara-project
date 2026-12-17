@@ -9,6 +9,20 @@ export function formatLastUpdated(isoDate) {
   });
 }
 
+export function formatDateTime(isoDate) {
+  if (!isoDate) return 'Recently';
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return String(isoDate);
+  return parsed.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export function getLocalTodayIso() {
   const now = new Date();
   const y = now.getFullYear();

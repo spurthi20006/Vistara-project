@@ -711,22 +711,9 @@ export function UserFormModal({
               )}
 
               <div className="um-notice-box" role="note">
-                {selectedRole === 'admin' ? (
-                  <>
-                    <strong>Credential Security Note:</strong> Administrator passwords are hashed
-                    in the browser using PBKDF2-SHA256 (100,000 iterations + random 16-byte salt)
-                    before saving to <code>localStorage</code>—never stored in plaintext. Full
-                    server-side credential issuance and role enforcement will move to the Spring Boot
-                    backend.
-                  </>
-                ) : (
-                  <>
-                    <strong>Frontend-Only Provisioning Note:</strong> Vistara member accounts (
-                    <code>STUDENT</code>, <code>ALUMNI</code>, <code>COMMUNITY</code>) are stored
-                    in browser state without stored member passwords. Server-side BCrypt credential
-                    provisioning and email invitations require future backend authentication.
-                  </>
-                )}
+                <strong>Credential Security Note:</strong> User accounts are managed through the
+                backend, with authentication handled securely by Supabase Auth. Passwords are never
+                stored in plaintext.
               </div>
             </>
           )}

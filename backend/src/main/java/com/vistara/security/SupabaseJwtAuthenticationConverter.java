@@ -56,7 +56,7 @@ public class SupabaseJwtAuthenticationConverter implements Converter<Jwt, Abstra
 
         AppUser user = existingUser.get();
         if (user.getDeletedAt() != null) {
-            throw new AccountInactiveException("This account has been deactivated.");
+            throw AccountInactiveException.deleted(user.getDeletionReason());
         }
         if (!user.isActiveAndNotDeleted()) {
             throw new AccountInactiveException("This account has been suspended.");

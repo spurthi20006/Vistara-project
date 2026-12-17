@@ -206,6 +206,68 @@ class AdminServicesTest {
         verify(auditLogService).record(eq(appId), eq("ADMIN_BOOTSTRAPPED"), eq("APP_USER"), eq(appId), eq("admin@vistara.edu.in"), eq("ADMIN"), any(), any());
     }
 
+    @Test
+    void softDeletesStudentAndAlumniWithMeaningfulReasonAndPreservesAudit() {
+        UUID adminId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        UUID alumniId = UUID.randomUUID();
+
+        AppUser student = user(studentId, "student.del@biet.edu", UserRole.STUDENT, AccountStatus.ACTIVE);
+        AppUser alumni = user(alumniId, "alumni.del@biet.edu", UserRole.ALUMNI, AccountStatus.ACTIVE);
+
+        when(appUserRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(appUserRepository.findById(alumniId)).thenReturn(Optional.of(alumni));
+        when(appUserRepository.save(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        adminUserService.softDeleteUser(adminId, studentId, new DeleteUserRequest("Graduated and requested deactivation."));
+        assertThat(student.getDeletedAt()).isNotNull();
+        assertThat(student.getDeletedBy()).isEqualTo(adminId);
+        assertThat(student.getDeletionReason()).isEqualTo("Graduated and requested deactivation.");
+        verify(auditLogService).record(
+                eq(adminId),
+                eq("USER_SOFT_DELETED"),
+                eq("APP_USER"),
+                eq(studentId),
+                eq("student.del@biet.edu"),
+                eq("STUDENT"),
+                eq("Graduated and requested deactivation."),
+                any()
+        );
+
+        adminUserService.softDeleteUser(adminId, alumniId, new DeleteUserRequest("Duplicate alumni profile removed."));
+        assertThat(alumni.getDeletedAt()).isNotNull();
+        assertThat(alumni.getDeletedBy()).isEqualTo(adminId);
+        assertThat(alumni.getDeletionReason()).isEqualTo("Duplicate alumni profile removed.");
+        verify(auditLogService).record(
+                eq(adminId),
+                eq("USER_SOFT_DELETED"),
+                eq("APP_USER"),
+                eq(alumniId),
+                eq("alumni.del@biet.edu"),
+                eq("ALUMNI"),
+                eq("Duplicate alumni profile removed."),
+                any()
+        );
+    }
+
+    @Test
+    void softDeleteRejectsMissingOrTooShortReason() {
+        UUID adminId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        AppUser student = user(studentId, "student.nodelete@biet.edu", UserRole.STUDENT, AccountStatus.ACTIVE);
+        when(appUserRepository.findById(studentId)).thenReturn(Optional.of(student));
+
+        assertThatThrownBy(() -> adminUserService.softDeleteUser(adminId, studentId, null))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> adminUserService.softDeleteUser(adminId, studentId, new DeleteUserRequest("   ")))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> adminUserService.softDeleteUser(adminId, studentId, new DeleteUserRequest("abc")))
+                .isInstanceOf(BadRequestException.class);
+
+        verify(appUserRepository, never()).save(student);
+        verify(auditLogService, never()).record(any(), eq("USER_SOFT_DELETED"), any(), any(), any(), any(), any(), any());
+    }
+
     private static AppUser user(UUID id, String email, UserRole role, AccountStatus status) {
         AppUser u = new AppUser();
         u.setId(id);

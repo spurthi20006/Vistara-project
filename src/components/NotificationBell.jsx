@@ -152,7 +152,7 @@ export function NotificationBell({ variant = 'navbar' }) {
     const shouldOpen = !isOpen;
     setIsOpen(shouldOpen);
     if (shouldOpen) {
-      void loadNotifications(0);
+      void loadNotifications(0, { unreadOnly: false, type: '' });
     }
   };
 

@@ -476,3 +476,32 @@
     font-size: 0.98rem;
   }
 }
+
+.message-bubble.is-sending {
+  opacity: 0.78;
+}
+
+.message-bubble.is-failed {
+  border-color: var(--error-border, #dc2626);
+}
+
+.message-read-receipt.is-failed {
+  color: var(--error-text, #dc2626);
+  font-weight: 600;
+}
+
+.message-delivery-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: 0.8rem;
+  color: var(--error-text, #dc2626);
+}
+
+.message-retry-btn {
+  padding: 0.2rem 0.55rem;
+  min-height: 28px;
+  font-size: 0.78rem;
+}

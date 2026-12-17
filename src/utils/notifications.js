@@ -74,6 +74,21 @@ export const NOTIFICATION_TYPE_META = {
     filterGroup: 'events',
     icon: '👥',
   },
+  FEED_POST: {
+    label: 'Feed Update',
+    filterGroup: 'activity',
+    icon: '📝',
+  },
+  COMMUNITY_POST: {
+    label: 'Community Post',
+    filterGroup: 'announcements',
+    icon: '🏛️',
+  },
+  POST_PINNED: {
+    label: 'Pinned Post',
+    filterGroup: 'announcements',
+    icon: '📌',
+  },
 };
 
 const INTERNAL_TARGET_PATTERNS = [

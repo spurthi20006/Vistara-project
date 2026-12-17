@@ -144,6 +144,7 @@ public final class FeedDtos {
             UUID pinnedByUserId,
             String pinnedByName,
             Instant pinnedAt,
+            boolean pinnedByAdmin,
             long likesCount,
             boolean likedByMe,
             int commentsCount,

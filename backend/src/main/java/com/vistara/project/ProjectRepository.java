@@ -1,5 +1,6 @@
 package com.vistara.project;
 
+import com.vistara.user.AccountStatus;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
@@ -22,4 +23,6 @@ public interface ProjectRepository extends JpaRepository<Project, UUID>, JpaSpec
             ORDER BY p.domain ASC
             """)
     List<String> findDistinctActiveDomains();
+
+    long countByOwnerUserDeletedAtIsNullAndOwnerUserAccountStatus(AccountStatus accountStatus);
 }

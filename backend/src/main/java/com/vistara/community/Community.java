@@ -60,8 +60,14 @@ public class Community {
     @Column(name = "logo_url")
     private String logoUrl;
 
+    @Column(name = "logo_storage_path")
+    private String logoStoragePath;
+
     @Column(name = "banner_url")
     private String bannerUrl;
+
+    @Column(name = "banner_storage_path")
+    private String bannerStoragePath;
 
     @Column(nullable = false)
     private String description;

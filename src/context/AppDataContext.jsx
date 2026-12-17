@@ -23,11 +23,17 @@ import {
   deleteStudentCertificate as deleteStudentCertificateApi,
   addStudentExperience as addStudentExperienceApi,
   deleteStudentExperience as deleteStudentExperienceApi,
+  updateStudentResumeSharing as updateStudentResumeSharingApi,
   buildStudentUpdateRequest,
   buildAlumniUpdateRequest,
   buildCreateCertificateRequest,
   buildCreateExperienceRequest,
 } from '../services/profileService';
+import {
+  uploadMyAvatar as uploadMyAvatarApi,
+  uploadStudentResume as uploadStudentResumeApi,
+  deleteStudentResume as deleteStudentResumeApi,
+} from '../services/storageService';
 import {
   listProjects as listProjectsApi,
   getProjectDetails as getProjectDetailsApi,
@@ -216,11 +222,8 @@ export function AppDataProvider({ children }) {
     window.localStorage.removeItem('vistara-community-credentials-v1');
     window.localStorage.removeItem('vistara-community-dashboard-v1');
     window.localStorage.removeItem('vistara-messages-by-thread');
+    window.localStorage.removeItem(ADMIN_ACTIVITY_STORAGE_KEY);
   }, []);
-  const [adminActivityLogs, setAdminActivityLogs] = useLocalStorage(
-    ADMIN_ACTIVITY_STORAGE_KEY,
-    []
-  );
   const [officialAnnouncements, setOfficialAnnouncements] = useState([]);
   const [communityUpdates, setCommunityUpdates] = useState([]);
   const [alumniPosts, setAlumniPosts] = useState([]);
@@ -377,7 +380,7 @@ export function AppDataProvider({ children }) {
         } catch (err) {
           if (cancelled) return;
           setCurrentUser(null);
-          if (err?.status === 401) {
+          if (err?.status === 401 || err?.code === 'ACCOUNT_DELETED' || err?.code === 'ACCOUNT_INACTIVE') {
             setAuthSession(null);
             try {
               await supabase.auth.signOut();
@@ -429,7 +432,7 @@ export function AppDataProvider({ children }) {
       hydrateUserFromBackend(session).catch((err) => {
         if (cancelled) return;
         setCurrentUser(null);
-        if (err?.status === 401) {
+        if (err?.status === 401 || err?.code === 'ACCOUNT_DELETED' || err?.code === 'ACCOUNT_INACTIVE') {
           setAuthSession(null);
           supabase.auth.signOut().catch(() => {});
         }
@@ -611,7 +614,19 @@ export function AppDataProvider({ children }) {
   const classifyUsersMeFailure = (err) => {
     if (err?.status === 403) {
       const msg = String(err?.message || '');
-      if (/suspend|deactivat|delet|inactive/i.test(msg)) {
+      const reason = String(err?.reason || '').trim();
+      if (err?.code === 'ACCOUNT_DELETED' || /deactivat|delet/i.test(msg)) {
+        const lines = [
+          'Your Vistara account has been deactivated by an administrator.',
+          ...(reason ? [`Reason: ${reason}`] : []),
+          'Please contact Vistara administration if you believe this decision was made in error.',
+        ];
+        return createAuthError(lines.join('\n'), 'ACCOUNT_DELETED', {
+          status: 403,
+          deletionReason: reason,
+        });
+      }
+      if (err?.code === 'ACCOUNT_INACTIVE' || /suspend|inactive/i.test(msg)) {
         return createAuthError(msg, 'ACCOUNT_INACTIVE', { status: 403 });
       }
       return createAuthError(
@@ -661,17 +676,7 @@ export function AppDataProvider({ children }) {
         }
 
         const backendRole = String(me?.role || '').trim().toUpperCase();
-        if (backendRole === 'ADMIN') {
-          await client.auth.signOut().catch(() => {});
-          setAuthSession(null);
-          setCurrentUser(null);
-          throw createAuthError(
-            'Administrator accounts cannot sign in through Member Login. Please use the Admin Login page.',
-            'ADMIN_USE_ADMIN_LOGIN'
-          );
-        }
-
-        if (!['STUDENT', 'ALUMNI', 'COMMUNITY'].includes(backendRole)) {
+        if (!['STUDENT', 'ALUMNI', 'COMMUNITY', 'ADMIN'].includes(backendRole)) {
           await client.auth.signOut().catch(() => {});
           setAuthSession(null);
           setCurrentUser(null);
@@ -735,9 +740,9 @@ export function AppDataProvider({ children }) {
           setAuthSession(null);
           setCurrentUser(null);
           if (err?.status === 403) {
-            const msg = String(err?.message || '');
-            if (/suspend|deactivat|delet|inactive/i.test(msg)) {
-              throw createAuthError(msg, 'ACCOUNT_INACTIVE', { status: 403 });
+            const classified = classifyUsersMeFailure(err);
+            if (classified?.code === 'ACCOUNT_DELETED' || classified?.code === 'ACCOUNT_INACTIVE') {
+              throw classified;
             }
             throw createAuthError(
               'Access denied: this account does not have a registered Vistara Administrator profile.',
@@ -1010,12 +1015,33 @@ export function AppDataProvider({ children }) {
     [hydrateUserFromBackend, setCommunities]
   );
 
+  const uploadProfileAvatar = useCallback(async (file, options = {}) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser) {
+      throw new Error('Sign in required to upload a profile photo.');
+    }
+    const result = await uploadMyAvatarApi(file, options);
+    const nextAvatar = result?.avatarUrl || '';
+    if (nextAvatar) {
+      setCurrentUser((prev) => (prev ? { ...prev, avatar: nextAvatar, avatarUrl: nextAvatar } : prev));
+    }
+    return result;
+  }, []);
+
   const addProfileCertificate = useCallback(async (certificateDraft) => {
     const activeUser = currentUserRef.current;
     if (!activeUser || activeUser.role !== 'student') {
       throw new Error('Only signed-in student accounts can add certificates.');
     }
-    return addStudentCertificateApi(buildCreateCertificateRequest(certificateDraft));
+    const created = await addStudentCertificateApi(buildCreateCertificateRequest(certificateDraft));
+    if (created) {
+      setCurrentUser((prev) =>
+        prev
+          ? { ...prev, certificates: [created, ...(Array.isArray(prev.certificates) ? prev.certificates : [])] }
+          : prev
+      );
+    }
+    return created;
   }, []);
 
   const deleteProfileCertificate = useCallback(async (certId) => {
@@ -1024,6 +1050,14 @@ export function AppDataProvider({ children }) {
       throw new Error('Only signed-in student accounts can remove certificates.');
     }
     await deleteStudentCertificateApi(certId);
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            certificates: (Array.isArray(prev.certificates) ? prev.certificates : []).filter((c) => c.id !== certId),
+          }
+        : prev
+    );
   }, []);
 
   const addProfileExperience = useCallback(async (experienceDraft) => {
@@ -1042,10 +1076,63 @@ export function AppDataProvider({ children }) {
     await deleteStudentExperienceApi(expId);
   }, []);
 
-  const uploadStudentResume = useCallback(async () => {
-    throw new Error(
-      'Resume upload is deferred until cloud file storage is enabled in a later phase.'
+  const uploadStudentResume = useCallback(async (memberId, file, options = {}) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can upload a resume.');
+    }
+    if (memberId && activeUser.id !== memberId) {
+      throw new Error('Forbidden: only the logged-in profile owner can upload a resume.');
+    }
+    const updatedProfile = await uploadStudentResumeApi(file, options);
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            resumeUrl: '',
+            resumeName: updatedProfile?.resumeFileName || file?.name || 'Resume.pdf',
+            resumeFileName: updatedProfile?.resumeFileName || file?.name || 'Resume.pdf',
+            resumeSizeBytes: updatedProfile?.resumeSizeBytes ?? file?.size ?? null,
+            hasResume: Boolean(updatedProfile?.hasResume ?? true),
+          }
+        : prev
     );
+    return updatedProfile;
+  }, []);
+
+  const deleteStudentResume = useCallback(async (memberId) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can delete a resume.');
+    }
+    if (memberId && activeUser.id !== memberId) {
+      throw new Error('Forbidden: only the logged-in profile owner can delete a resume.');
+    }
+    const updatedProfile = await deleteStudentResumeApi();
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            resumeUrl: '',
+            resumeName: '',
+            resumeFileName: '',
+            resumeSizeBytes: null,
+            hasResume: false,
+          }
+        : prev
+    );
+    return updatedProfile;
+  }, []);
+
+  const updateStudentResumeSharing = useCallback(async (allowAlumniAccess) => {
+    const activeUser = currentUserRef.current;
+    if (!activeUser || activeUser.role !== 'student') {
+      throw new Error('Only signed-in student accounts can update resume sharing.');
+    }
+    const res = await updateStudentResumeSharingApi(allowAlumniAccess);
+    const saved = Boolean(res?.allowAlumniAccess);
+    setCurrentUser((prev) => (prev ? { ...prev, allowAlumniResumeAccess: saved } : prev));
+    return res;
   }, []);
 
   const updateStudentProfessionalLinks = useCallback(
@@ -1613,29 +1700,7 @@ export function AppDataProvider({ children }) {
     return null;
   }, []);
 
-  const recordAdminActivity = useCallback(
-    ({ actionType, targetUser, reason = '', details = '' }) => {
-      const actor = currentUserRef.current;
-      const entry = {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        actionType,
-        timestamp: new Date().toISOString(),
-        adminId: actor?.id || 'adm-unknown',
-        adminName: actor?.name || 'Administrator',
-        adminEmail: actor?.email || '',
-        targetId: targetUser?.id || '',
-        targetName: targetUser?.name || 'Unknown User',
-        targetEmail: targetUser?.email || '',
-        targetRole: targetUser?.roleDisplay || String(targetUser?.role || '').toUpperCase(),
-        reason: String(reason || '').trim(),
-        details: String(details || '').trim(),
-        provisional: true,
-      };
-      setAdminActivityLogs((prev) => [entry, ...(Array.isArray(prev) ? prev : [])].slice(0, 150));
-      return entry;
-    },
-    [setAdminActivityLogs]
-  );
+  const recordAdminActivity = useCallback(() => null, []);
 
   const adminCreateUser = useCallback(
     async (payload) => {
@@ -3255,28 +3320,19 @@ export function AppDataProvider({ children }) {
       refreshCurrentUser,
       logout,
       updateCurrentUserProfile,
+      uploadProfileAvatar,
       addProfileCertificate,
       deleteProfileCertificate,
       addProfileExperience,
       deleteProfileExperience,
       uploadStudentResume,
+      deleteStudentResume,
+      updateStudentResumeSharing,
       updateStudentProfessionalLinks,
       updateProfessionalLinks: updateStudentProfessionalLinks,
       alumni: activeAlumni,
       students: activeStudents,
       communities: activeCommunities,
-      adminUsers,
-      adminActivityLogs,
-      adminCreateUser,
-      adminUpdateUser,
-      adminSuspendUser,
-      adminReactivateUser,
-      adminSoftDeleteUser,
-      adminVerifyStudent,
-      adminUnverifyStudent,
-      adminBulkUpdateStudentVerification,
-      adminApproveAlumni,
-      adminRejectAlumni,
       officialAnnouncements: visibleOfficialAnnouncements,
       adminCreateOfficialAnnouncement,
       adminUpdateOfficialAnnouncement,
@@ -3342,27 +3398,18 @@ export function AppDataProvider({ children }) {
       refreshCurrentUser,
       logout,
       updateCurrentUserProfile,
+      uploadProfileAvatar,
       addProfileCertificate,
       deleteProfileCertificate,
       addProfileExperience,
       deleteProfileExperience,
       uploadStudentResume,
+      deleteStudentResume,
+      updateStudentResumeSharing,
       updateStudentProfessionalLinks,
       activeAlumni,
       activeStudents,
       activeCommunities,
-      adminUsers,
-      adminActivityLogs,
-      adminCreateUser,
-      adminUpdateUser,
-      adminSuspendUser,
-      adminReactivateUser,
-      adminSoftDeleteUser,
-      adminVerifyStudent,
-      adminUnverifyStudent,
-      adminBulkUpdateStudentVerification,
-      adminApproveAlumni,
-      adminRejectAlumni,
       visibleOfficialAnnouncements,
       adminCreateOfficialAnnouncement,
       adminUpdateOfficialAnnouncement,
@@ -3422,7 +3469,7 @@ export function AppDataProvider({ children }) {
 
   return (
     <AppDataContext.Provider value={value}>
-      <NotificationProvider currentUser={currentUser}>
+      <NotificationProvider currentUser={currentUser} authSession={authSession}>
         <ConnectionProvider currentUser={currentUser}>{children}</ConnectionProvider>
       </NotificationProvider>
     </AppDataContext.Provider>

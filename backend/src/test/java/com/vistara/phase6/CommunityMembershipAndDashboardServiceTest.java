@@ -1,5 +1,6 @@
 package com.vistara.phase6;
 
+import com.vistara.common.exception.BadRequestException;
 import com.vistara.common.exception.ConflictException;
 import com.vistara.common.exception.ForbiddenException;
 import com.vistara.community.*;
@@ -8,6 +9,8 @@ import com.vistara.community.dto.CommunityDashboardDtos;
 import com.vistara.meta.BranchRepository;
 import com.vistara.notification.NotificationService;
 import com.vistara.profile.StudentProfileRepository;
+import com.vistara.security.VistaraUserPrincipal;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -18,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -45,6 +49,7 @@ class CommunityMembershipAndDashboardServiceTest {
     @Mock private AppUserRepository appUserRepository;
     @Mock private StudentProfileRepository studentProfileRepository;
     @Mock private NotificationService notificationService;
+    @Mock private StorageService storageService;
 
     private CommunityDiscoveryService discoveryService;
     private CommunityDashboardService dashboardService;
@@ -59,7 +64,8 @@ class CommunityMembershipAndDashboardServiceTest {
         dashboardService = new CommunityDashboardService(
                 communityRepository, membershipRepository, announcementRepository, eventRepository,
                 registrationRepository, taskRepository, discussionRepository, resourceRepository,
-                meetingRepository, activityLogRepository, branchRepository, appUserRepository, notificationService
+                meetingRepository, activityLogRepository, branchRepository, appUserRepository, notificationService,
+                storageService
         );
     }
 
@@ -141,6 +147,157 @@ class CommunityMembershipAndDashboardServiceTest {
 
         assertThatThrownBy(() -> discoveryService.registerMemberForEvent(communityId, eventId, studentId))
                 .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void communityAnnouncementNotifiesActiveMembersOnPublishOnly() {
+        UUID commUserId = UUID.randomUUID();
+        UUID communityId = UUID.randomUUID();
+        UUID studentMemberId = UUID.randomUUID();
+
+        AppUser commUser = user(commUserId, "club@biet.edu", "IEEE", UserRole.COMMUNITY);
+        Community community = new Community();
+        community.setId(communityId);
+        community.setName("IEEE Club");
+        community.setAccountUser(commUser);
+
+        when(communityRepository.findByAccountUserId(commUserId)).thenReturn(Optional.of(community));
+        when(membershipRepository.findActiveApprovedStudentUserIdsByCommunityId(communityId))
+                .thenReturn(List.of(studentMemberId));
+        when(announcementRepository.save(any(CommunityInternalAnnouncement.class))).thenAnswer(inv -> {
+            CommunityInternalAnnouncement a = inv.getArgument(0);
+            if (a.getId() == null) a.setId(UUID.randomUUID());
+            return a;
+        });
+
+        // 1. Draft does not notify
+        dashboardService.saveAnnouncement(commUserId, null, new CommunityDashboardDtos.SaveAnnouncementRequest(
+                "Draft Title", "Draft content", "All Members", CommunityInternalAnnouncement.Status.DRAFT, null, false
+        ));
+        verify(notificationService, org.mockito.Mockito.never()).notifyUsersBatch(any(), any(), any(), any(), any(), any(), any());
+
+        // 2. New published announcement notifies active members
+        var published = dashboardService.saveAnnouncement(commUserId, null, new CommunityDashboardDtos.SaveAnnouncementRequest(
+                "Published Title", "Published content", "All Members", CommunityInternalAnnouncement.Status.PUBLISHED, null, false
+        ));
+        verify(notificationService, org.mockito.Mockito.times(1)).notifyUsersBatch(
+                eq(List.of(studentMemberId)),
+                eq("OFFICIAL_ANNOUNCEMENT"),
+                eq("IEEE Club: Published Title"),
+                eq("Published content"),
+                eq(commUserId),
+                eq(communityId),
+                eq("/communities/" + communityId)
+        );
+
+        // 3. Editing an already-published announcement does not re-notify
+        CommunityInternalAnnouncement existingPublished = new CommunityInternalAnnouncement();
+        existingPublished.setId(published.id());
+        existingPublished.setCommunity(community);
+        existingPublished.setStatus(CommunityInternalAnnouncement.Status.PUBLISHED);
+        when(announcementRepository.findByIdAndCommunityId(published.id(), communityId))
+                .thenReturn(Optional.of(existingPublished));
+
+        dashboardService.saveAnnouncement(commUserId, published.id(), new CommunityDashboardDtos.SaveAnnouncementRequest(
+                "Updated Title", "Updated content", "All Members", CommunityInternalAnnouncement.Status.PUBLISHED, null, false
+        ));
+        verify(notificationService, org.mockito.Mockito.times(1)).notifyUsersBatch(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void updateProfileValidatesBrandingOwnershipAndCleansUpReplacedPaths() {
+        UUID communityId = UUID.randomUUID();
+        UUID commUserId = UUID.randomUUID();
+        UUID otherUserId = UUID.randomUUID();
+
+        AppUser commUser = user(commUserId, "club@vistara.edu.in", "AWS SBG", UserRole.COMMUNITY);
+        VistaraUserPrincipal principal = new VistaraUserPrincipal(
+                commUserId, commUser.getSupabaseUserId(), commUser.getEmail(), UserRole.COMMUNITY, AccountStatus.ACTIVE
+        );
+
+        Community community = new Community();
+        community.setId(communityId);
+        community.setAccountUser(commUser);
+        community.setName("AWS SBG");
+        community.setCategory("Technical");
+        community.setDescription("Original description with enough length for validation.");
+        String oldLogoPath = "community-logos/" + commUserId + "/old-logo.png";
+        String oldBannerPath = "community-banners/" + commUserId + "/old-banner.png";
+        community.setLogoStoragePath(oldLogoPath);
+        community.setLogoUrl("https://cdn.example.com/" + oldLogoPath);
+        community.setBannerStoragePath(oldBannerPath);
+        community.setBannerUrl("https://cdn.example.com/" + oldBannerPath);
+
+        when(communityRepository.findByAccountUserId(commUserId)).thenReturn(Optional.of(community));
+
+        // 1. Cross-user storage path is rejected
+        String otherUserLogo = "community-logos/" + otherUserId + "/stolen.png";
+        assertThatThrownBy(() -> dashboardService.updateProfile(
+                principal,
+                new CommunityDashboardDtos.UpdateCommunityProfileRequest(
+                        "AWS SBG", "Technical", null, "Block A", "Fridays",
+                        "Updated community description with sufficient length.",
+                        null, null, null, otherUserLogo, null, null, List.of()
+                )
+        )).isInstanceOf(ForbiddenException.class);
+
+        // 2. Wrong folder prefix is rejected
+        String avatarPath = "avatars/" + commUserId + "/avatar.png";
+        assertThatThrownBy(() -> dashboardService.updateProfile(
+                principal,
+                new CommunityDashboardDtos.UpdateCommunityProfileRequest(
+                        "AWS SBG", "Technical", null, "Block A", "Fridays",
+                        "Updated community description with sufficient length.",
+                        null, null, null, avatarPath, null, null, List.of()
+                )
+        )).isInstanceOf(BadRequestException.class);
+
+        // 3. Valid replacement updates URLs and cleans up old unreferenced paths
+        String newLogoPath = "community-logos/" + commUserId + "/new-logo.webp";
+        String newBannerPath = "community-banners/" + commUserId + "/new-banner.webp";
+        when(storageService.buildPublicUrl(newLogoPath)).thenReturn("https://cdn.example.com/" + newLogoPath);
+        when(storageService.buildPublicUrl(newBannerPath)).thenReturn("https://cdn.example.com/" + newBannerPath);
+        when(communityRepository.saveAndFlush(any(Community.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(communityRepository.existsByLogoStoragePathAndIdNot(oldLogoPath, communityId)).thenReturn(false);
+        when(communityRepository.existsByBannerStoragePathAndIdNot(oldBannerPath, communityId)).thenReturn(false);
+        when(membershipRepository.countByCommunityIdAndApplicationStatus(communityId, MembershipApplicationStatus.APPROVED))
+                .thenReturn(5L);
+
+        var updated = dashboardService.updateProfile(
+                principal,
+                new CommunityDashboardDtos.UpdateCommunityProfileRequest(
+                        "AWS SBG", "Technical", null, "Block A", "Fridays",
+                        "Updated community description with sufficient length.",
+                        null, null, null, newLogoPath, null, newBannerPath, List.of("cloud")
+                )
+        );
+
+        assertThat(updated.logoUrl()).isEqualTo("https://cdn.example.com/" + newLogoPath);
+        assertThat(updated.logoStoragePath()).isEqualTo(newLogoPath);
+        assertThat(updated.bannerUrl()).isEqualTo("https://cdn.example.com/" + newBannerPath);
+        assertThat(updated.bannerStoragePath()).isEqualTo(newBannerPath);
+        verify(storageService).deleteObjectQuietly(false, oldLogoPath);
+        verify(storageService).deleteObjectQuietly(false, oldBannerPath);
+
+        // 4. Removing branding clears fields and cleans up old paths
+        when(communityRepository.existsByLogoStoragePathAndIdNot(newLogoPath, communityId)).thenReturn(false);
+        when(communityRepository.existsByBannerStoragePathAndIdNot(newBannerPath, communityId)).thenReturn(false);
+
+        var cleared = dashboardService.updateProfile(
+                principal,
+                new CommunityDashboardDtos.UpdateCommunityProfileRequest(
+                        "AWS SBG", "Technical", null, "Block A", "Fridays",
+                        "Updated community description with sufficient length.",
+                        null, null, null, null, null, null, List.of("cloud")
+                )
+        );
+
+        assertThat(cleared.logoUrl()).isNull();
+        assertThat(cleared.logoStoragePath()).isNull();
+        assertThat(cleared.bannerUrl()).isNull();
+        assertThat(cleared.bannerStoragePath()).isNull();
+        verify(storageService).deleteObjectQuietly(false, newLogoPath);
+        verify(storageService).deleteObjectQuietly(false, newBannerPath);
     }
 
     private static AppUser user(UUID id, String email, String name, UserRole role) {

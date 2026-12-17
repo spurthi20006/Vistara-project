@@ -1,6 +1,7 @@
 package com.vistara.notification.dto;
 
 import com.vistara.notification.Notification;
+import com.vistara.notification.NotificationType;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -19,7 +20,7 @@ public record NotificationDto(
     public static NotificationDto from(Notification entity) {
         return new NotificationDto(
                 entity.getId(),
-                entity.getNotificationType(),
+                NotificationType.normalizeForRead(entity.getNotificationType()),
                 entity.getTitle(),
                 entity.getDescription(),
                 entity.getActorUserId(),

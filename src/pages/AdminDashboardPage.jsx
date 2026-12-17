@@ -8,6 +8,8 @@ import { StudentVerificationPanel } from '../components/admin/StudentVerificatio
 import { AlumniVerificationPanel } from '../components/admin/AlumniVerificationPanel';
 import { CommunityRequestsPanel } from '../components/admin/CommunityRequestsPanel';
 import { AnnouncementsFeedPanel } from '../components/admin/AnnouncementsFeedPanel';
+import { AuditLogsPanel } from '../components/admin/AuditLogsPanel';
+import { AdminOverviewPanel } from '../components/admin/AdminOverviewPanel';
 import './AdminDashboardPage.css';
 
 const ADMIN_NAV_GROUPS = [
@@ -18,8 +20,9 @@ const ADMIN_NAV_GROUPS = [
         key: 'dashboard',
         label: 'Dashboard',
         icon: '📊',
+        implemented: true,
         summary:
-          'Central administrator workspace overview for monitoring Vistara modules once implemented.',
+          'Database-backed administrator overview of Vistara users, verifications, communities, and activity.',
       },
       {
         key: 'user-management',
@@ -100,6 +103,7 @@ const ADMIN_NAV_GROUPS = [
         key: 'audit-logs',
         label: 'Audit Logs',
         icon: '📝',
+        implemented: true,
         summary: 'Chronological record of administrative actions and security events.',
       },
     ],
@@ -150,7 +154,7 @@ export function AdminDashboardPage() {
       title: 'Administrator logged out',
       message: 'Your admin session has been cleared.',
     });
-    navigate('/admin/login', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   const adminName = currentUser?.name || 'Administrator';
@@ -240,34 +244,7 @@ export function AdminDashboardPage() {
           <div className="adash-main">
             {activeKey === 'dashboard' ? (
               <>
-                <article className="card adash-panel">
-                  <div className="adash-placeholder-head">
-                    <div>
-                      <h2 className="adash-placeholder-title">Administrator Overview</h2>
-                      <p className="card-muted" style={{ marginBottom: 0 }}>
-                        Authenticated admin shell ready for module-by-module implementation.
-                      </p>
-                    </div>
-                    <span className="tag badge-success">
-                      User Management, Verifications, Community Requests &amp; Announcements Active
-                    </span>
-                  </div>
-
-                  <div className="adash-session-grid">
-                    <div className="adash-session-item">
-                      <span className="adash-session-label">Administrator</span>
-                      <span className="adash-session-value">{adminName}</span>
-                    </div>
-                    <div className="adash-session-item">
-                      <span className="adash-session-label">Role</span>
-                      <span className="adash-session-value">{adminRoleDisplay}</span>
-                    </div>
-                    <div className="adash-session-item">
-                      <span className="adash-session-label">Account Email</span>
-                      <span className="adash-session-value">{adminEmail || 'Configured'}</span>
-                    </div>
-                  </div>
-                </article>
+                <AdminOverviewPanel onNavigateSection={handleSelectSection} />
 
                 <article className="card adash-panel">
                   <div className="adash-placeholder-head">
@@ -312,6 +289,8 @@ export function AdminDashboardPage() {
               <CommunityRequestsPanel />
             ) : activeKey === 'announcements' ? (
               <AnnouncementsFeedPanel />
+            ) : activeKey === 'audit-logs' ? (
+              <AuditLogsPanel />
             ) : (
               <article className="card adash-panel">
                 <div className="adash-placeholder-head">

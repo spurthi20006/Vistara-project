@@ -22,7 +22,6 @@ import { MessagesPage } from './pages/MessagesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
-import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
@@ -163,7 +162,7 @@ function AdminProtectedRoute({ children }) {
     return <AuthLoadingScreen />;
   }
   if (!currentUser) {
-    return <Navigate to="/admin/login" replace />;
+    return <Navigate to="/login" replace />;
   }
   if (currentUser.role !== 'admin') {
     return <Navigate to={currentUser.role === 'community' ? '/profile' : '/'} replace />;
@@ -198,11 +197,7 @@ export function App() {
                 />
                 <Route
                   path="/admin/login"
-                  element={
-                    <PublicOnlyAuthRoute>
-                      <AdminLoginPage />
-                    </PublicOnlyAuthRoute>
-                  }
+                  element={<Navigate to="/login" replace />}
                 />
                 <Route
                   path="/admin"

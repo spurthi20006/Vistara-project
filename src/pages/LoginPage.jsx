@@ -56,7 +56,13 @@ export function LoginPage() {
         title: 'Welcome back',
         message: `Signed in as ${user.name} (${user.roleLabel}).`,
       });
-      navigate(user.role === 'community' ? '/profile' : '/');
+      const target =
+        user.role === 'admin'
+          ? '/admin'
+          : user.role === 'community'
+            ? '/profile'
+            : '/';
+      navigate(target);
     } catch (err) {
       const message = err?.message || 'Unable to sign in to this account.';
       setErrors({ account: message });
@@ -75,15 +81,15 @@ export function LoginPage() {
   return (
     <section className="page-section">
       <PageMeta
-        title="Member Login"
-        description="Sign in to Vistara as a student, alumni mentor, or campus community."
+        title="Sign In"
+        description="Sign in to Vistara with your student, alumni, community, or administrator account."
       />
       <div className="container auth-container">
         <div className="card auth-card">
           <div className="page-header">
-            <h1 className="page-title">Member Login</h1>
+            <h1 className="page-title">Sign In</h1>
             <p className="page-subtitle">
-              Sign in with your Vistara Student, Alumni, or Community email and password.
+              Sign in with your Vistara email and password.
             </p>
           </div>
 
@@ -93,7 +99,7 @@ export function LoginPage() {
                 <h3>Unable to sign in ({errorEntries.length} error(s)):</h3>
                 <ul>
                   {errorEntries.map(([field, msg]) => (
-                    <li key={field}>{msg}</li>
+                    <li key={field} style={{ whiteSpace: 'pre-line' }}>{msg}</li>
                   ))}
                 </ul>
               </div>
@@ -141,9 +147,6 @@ export function LoginPage() {
 
           <p className="auth-switch-link">
             New to campus? <Link to="/register">Create a Vistara account</Link>
-          </p>
-          <p className="auth-switch-link" style={{ fontSize: '0.85rem' }}>
-            Campus administrator? <Link to="/admin/login">Admin Login</Link>
           </p>
         </div>
       </div>

@@ -11,6 +11,10 @@ public record StudentCertificateDto(
         String title,
         String issuer,
         String credentialUrl,
+        boolean hasFile,
+        String fileName,
+        String mimeType,
+        Long sizeBytes,
         LocalDate issueDate,
         Instant createdAt
 ) {
@@ -20,6 +24,10 @@ public record StudentCertificateDto(
                 entity.getTitle(),
                 entity.getIssuer(),
                 entity.getCredentialUrl(),
+                entity.getStoragePath() != null && !entity.getStoragePath().isBlank(),
+                entity.getFileName(),
+                entity.getMimeType(),
+                entity.getSizeBytes(),
                 entity.getIssueDate(),
                 entity.getCreatedAt()
         );

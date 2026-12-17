@@ -14,6 +14,7 @@ import com.vistara.profile.AlumniProfileRepository;
 import com.vistara.profile.StudentProfile;
 import com.vistara.profile.StudentProfileRepository;
 import com.vistara.security.VistaraUserPrincipal;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -46,6 +47,7 @@ public class FeedService {
     private final BranchRepository branchRepository;
     private final NotificationService notificationService;
     private final AuditLogService auditLogService;
+    private final StorageService storageService;
 
     @Transactional(readOnly = true)
     public FeedDtos.FeedPageResponse getFeed(
@@ -167,7 +169,7 @@ public class FeedService {
             branchTargetRepository.saveAll(branchTargets);
         }
 
-        saveAttachments(saved, req.attachments());
+        saveAttachments(saved, req.attachments(), principalFromUser(admin));
         if (req.pinned()) {
             pinPostEntity(saved, admin);
         }
@@ -196,6 +198,18 @@ public class FeedService {
     public FeedDtos.PostResponse createAlumniPost(UUID alumniUserId, FeedDtos.CreateFeedPostRequest req) {
         AppUser alumni = requireActiveUser(alumniUserId);
         Post saved = createStandardPost(PostType.ALUMNI_POST, alumni, null, req);
+        List<UUID> connectedPeers = notificationService.findConnectedPeerIds(alumniUserId);
+        if (!connectedPeers.isEmpty()) {
+            notificationService.notifyUsersBatch(
+                    connectedPeers,
+                    "FEED_POST",
+                    truncateNotificationTitle(alumni.getFullName() + ": " + saved.getTitle()),
+                    truncateNotificationDescription(saved.getContent()),
+                    alumniUserId,
+                    null,
+                    "/home?postId=" + saved.getId()
+            );
+        }
         return loadSinglePostResponse(saved, principalFromUser(alumni));
     }
 
@@ -205,6 +219,18 @@ public class FeedService {
         Community community = communityRepository.findByAccountUserId(communityAccountUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Community linked to this account not found."));
         Post saved = createStandardPost(PostType.COMMUNITY_POST, communityAccount, community, req);
+        List<UUID> memberIds = notificationService.findActiveApprovedStudentMemberIds(community.getId());
+        if (!memberIds.isEmpty()) {
+            notificationService.notifyUsersBatch(
+                    memberIds,
+                    "COMMUNITY_POST",
+                    truncateNotificationTitle(community.getName() + ": " + saved.getTitle()),
+                    truncateNotificationDescription(saved.getContent()),
+                    communityAccountUserId,
+                    community.getId(),
+                    "/home?postId=" + saved.getId()
+            );
+        }
         return loadSinglePostResponse(saved, principalFromUser(communityAccount));
     }
 
@@ -250,9 +276,54 @@ public class FeedService {
             }
         }
 
+        List<String> removedStoragePaths = List.of();
         if (req.attachments() != null) {
+            List<PostAttachment> oldAttachments = attachmentRepository.findAllByPostIdInOrderByCreatedAtAsc(List.of(postId));
+            Set<String> keptPaths = req.attachments().stream()
+                    .map(FeedDtos.AttachmentInput::storagePath)
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .collect(Collectors.toSet());
+            removedStoragePaths = oldAttachments.stream()
+                    .map(PostAttachment::getStoragePath)
+                    .filter(StringUtils::hasText)
+                    .filter(p -> !keptPaths.contains(p))
+                    .toList();
             attachmentRepository.deleteAllByPostId(postId);
-            saveAttachments(saved, req.attachments());
+            saveAttachments(saved, req.attachments(), actor);
+        }
+
+        if (saved.getPostType() == PostType.ADMIN_ANNOUNCEMENT && actor.role() == UserRole.ADMIN) {
+            PostAudience updatedAudience = audienceRepository.findById(postId).orElse(null);
+            List<String> updatedBranches = updatedAudience == null || updatedAudience.isAllBranches()
+                    ? List.of()
+                    : branchTargetRepository.findAllByIdPostId(postId).stream()
+                            .map(b -> b.getId().getBranchCode())
+                            .toList();
+            Map<String, Object> auditDetails = new LinkedHashMap<>();
+            auditDetails.put("postType", saved.getPostType().name());
+            auditDetails.put("title", saved.getTitle());
+            if (updatedAudience != null) {
+                auditDetails.put("targetAudience", updatedAudience.getTargetAudience().name());
+                auditDetails.put("allBranches", updatedAudience.isAllBranches());
+                auditDetails.put("branches", updatedBranches);
+            }
+            auditLogService.record(
+                    actor.appUserId(),
+                    "ANNOUNCEMENT_UPDATED",
+                    "POST",
+                    saved.getId(),
+                    saved.getAuthorUser().getEmail(),
+                    saved.getAuthorUser().getRole().name(),
+                    null,
+                    auditDetails
+            );
+        }
+
+        for (String removedPath : removedStoragePaths) {
+            if (isPublicFeedStoragePath(removedPath)) {
+                storageService.deleteObjectQuietly(false, removedPath);
+            }
         }
 
         return loadSinglePostResponse(saved, actor);
@@ -266,18 +337,39 @@ public class FeedService {
         }
         post.setStatus(PostStatus.DELETED);
         postRepository.save(post);
+        List<PostAttachment> oldAttachments = attachmentRepository.findAllByPostIdInOrderByCreatedAtAsc(List.of(postId));
+        for (PostAttachment att : oldAttachments) {
+            if (isPublicFeedStoragePath(att.getStoragePath())) {
+                storageService.deleteObjectQuietly(false, att.getStoragePath());
+            }
+        }
 
-        if (actor.role() == UserRole.ADMIN && !post.getAuthorUser().getId().equals(actor.appUserId())) {
-            auditLogService.record(
-                    actor.appUserId(),
-                    "POST_MODERATED_DELETED",
-                    "POST",
-                    post.getId(),
-                    post.getAuthorUser().getEmail(),
-                    post.getAuthorUser().getRole().name(),
-                    "Moderated by administrator",
-                    Map.of("postType", post.getPostType().name(), "title", post.getTitle())
-            );
+        if (actor.role() == UserRole.ADMIN) {
+            if (post.getPostType() == PostType.ADMIN_ANNOUNCEMENT) {
+                auditLogService.record(
+                        actor.appUserId(),
+                        "ANNOUNCEMENT_DELETED",
+                        "POST",
+                        post.getId(),
+                        post.getAuthorUser().getEmail(),
+                        post.getAuthorUser().getRole().name(),
+                        post.getAuthorUser().getId().equals(actor.appUserId())
+                                ? "Deleted by administrator"
+                                : "Moderated by administrator",
+                        Map.of("postType", post.getPostType().name(), "title", post.getTitle())
+                );
+            } else if (!post.getAuthorUser().getId().equals(actor.appUserId())) {
+                auditLogService.record(
+                        actor.appUserId(),
+                        "POST_MODERATED_DELETED",
+                        "POST",
+                        post.getId(),
+                        post.getAuthorUser().getEmail(),
+                        post.getAuthorUser().getRole().name(),
+                        "Moderated by administrator",
+                        Map.of("postType", post.getPostType().name(), "title", post.getTitle())
+                );
+            }
         }
     }
 
@@ -299,7 +391,7 @@ public class FeedService {
             nowPinned = true;
         }
 
-        if (actor.role() == UserRole.ADMIN && !post.getAuthorUser().getId().equals(actor.appUserId())) {
+        if (actor.role() == UserRole.ADMIN) {
             auditLogService.record(
                     actor.appUserId(),
                     nowPinned ? "POST_PINNED" : "POST_UNPINNED",
@@ -308,8 +400,17 @@ public class FeedService {
                     post.getAuthorUser().getEmail(),
                     post.getAuthorUser().getRole().name(),
                     null,
-                    Map.of("postType", post.getPostType().name(), "originalAuthorId", post.getAuthorUser().getId().toString())
+                    Map.of(
+                            "postType", post.getPostType().name(),
+                            "originalAuthorId", post.getAuthorUser().getId().toString(),
+                            "title", post.getTitle(),
+                            "pinned", nowPinned
+                    )
             );
+        }
+
+        if (nowPinned && actor.role() == UserRole.ADMIN) {
+            notifyAdminPinnedPost(post, actorUser);
         }
 
         return loadSinglePostResponse(post, actor);
@@ -330,6 +431,22 @@ public class FeedService {
         } else {
             likeRepository.save(new PostLike(postId, actor.appUserId()));
             liked = true;
+            UUID authorId = post.getAuthorUser().getId();
+            String likeTargetUrl = "/home?postId=" + post.getId();
+            if (!authorId.equals(actor.appUserId())
+                    && !notificationService.existsForRecipientAndActorAndTarget(
+                            authorId, List.of("FEED_POST", "ENGAGEMENT"), actor.appUserId(), likeTargetUrl)) {
+                AppUser liker = requireActiveUser(actor.appUserId());
+                notificationService.notifyUser(
+                        authorId,
+                        "FEED_POST",
+                        truncateNotificationTitle(liker.getFullName() + " liked your post"),
+                        truncateNotificationDescription(post.getTitle()),
+                        actor.appUserId(),
+                        post.getCommunity() != null ? post.getCommunity().getId() : null,
+                        likeTargetUrl
+                );
+            }
         }
 
         long count = likeRepository.countByIdPostId(postId);
@@ -349,7 +466,20 @@ public class FeedService {
         comment.setAuthorUser(author);
         comment.setBody(req.body().trim());
 
-        return FeedDtos.CommentDto.from(commentRepository.save(comment));
+        PostComment savedComment = commentRepository.save(comment);
+        UUID postAuthorId = post.getAuthorUser().getId();
+        if (!postAuthorId.equals(author.getId())) {
+            notificationService.notifyUser(
+                    postAuthorId,
+                    "FEED_POST",
+                    truncateNotificationTitle(author.getFullName() + " commented on your post"),
+                    truncateNotificationDescription(savedComment.getBody()),
+                    author.getId(),
+                    post.getCommunity() != null ? post.getCommunity().getId() : null,
+                    "/home?postId=" + post.getId()
+            );
+        }
+        return FeedDtos.CommentDto.from(savedComment);
     }
 
     @Transactional
@@ -387,14 +517,14 @@ public class FeedService {
         post.setStatus(PostStatus.PUBLISHED);
         Post saved = postRepository.save(post);
 
-        saveAttachments(saved, req.attachments());
+        saveAttachments(saved, req.attachments(), principalFromUser(author));
         if (req.pinned()) {
             pinPostEntity(saved, author);
         }
         return saved;
     }
 
-    private void saveAttachments(Post post, List<FeedDtos.AttachmentInput> inputs) {
+    private void saveAttachments(Post post, List<FeedDtos.AttachmentInput> inputs, VistaraUserPrincipal actor) {
         if (inputs == null || inputs.isEmpty()) {
             return;
         }
@@ -405,11 +535,24 @@ public class FeedService {
             a.setFileName(trimToNull(in.fileName()));
             a.setMimeType(trimToNull(in.mimeType()));
             a.setSizeBytes(in.sizeBytes());
-            a.setStoragePath(trimToNull(in.storagePath()));
-            a.setUrl(in.url().trim());
+            String rawStoragePath = trimToNull(in.storagePath());
+            if (rawStoragePath != null) {
+                String validatedPath = StorageService.validateOwnedStoragePath(rawStoragePath, actor);
+                a.setStoragePath(validatedPath);
+                a.setUrl(isPublicFeedStoragePath(validatedPath)
+                        ? storageService.buildPublicUrl(validatedPath)
+                        : in.url().trim());
+            } else {
+                a.setStoragePath(null);
+                a.setUrl(in.url().trim());
+            }
             return a;
         }).toList();
         attachmentRepository.saveAll(entities);
+    }
+
+    private static boolean isPublicFeedStoragePath(String path) {
+        return path != null && (path.startsWith("feed-images/") || path.startsWith("videos/"));
     }
 
     private void pinPostEntity(Post post, AppUser actor) {
@@ -427,42 +570,94 @@ public class FeedService {
             boolean allBranches,
             List<String> targetBranches
     ) {
+        Set<UUID> recipientIds = resolveAudienceRecipientIds(targetAudience, allBranches, targetBranches);
+        if (recipientIds.isEmpty()) {
+            return;
+        }
+
+        notificationService.notifyUsersBatch(
+                recipientIds,
+                "OFFICIAL_ANNOUNCEMENT",
+                truncateNotificationTitle("Official Announcement: " + announcement.getTitle()),
+                truncateNotificationDescription(announcement.getContent()),
+                admin.getId(),
+                null,
+                "/home"
+        );
+    }
+
+    private void notifyAdminPinnedPost(Post post, AppUser admin) {
+        String pinTargetUrl = "/home?postId=" + post.getId();
+        if (notificationService.existsByTypeAndTargetUrl("POST_PINNED", pinTargetUrl)) {
+            return;
+        }
+
+        Set<UUID> recipientIds;
+        if (post.getPostType() == PostType.ADMIN_ANNOUNCEMENT) {
+            PostAudience audience = audienceRepository.findById(post.getId()).orElse(null);
+            TargetAudience targetAudience = audience != null ? audience.getTargetAudience() : TargetAudience.BOTH;
+            boolean allBranches = audience == null || audience.isAllBranches();
+            List<String> branches = allBranches
+                    ? List.of()
+                    : branchTargetRepository.findAllByIdPostId(post.getId()).stream()
+                            .map(b -> b.getId().getBranchCode())
+                            .toList();
+            recipientIds = resolveAudienceRecipientIds(targetAudience, allBranches, branches);
+        } else {
+            recipientIds = resolveAudienceRecipientIds(TargetAudience.BOTH, true, List.of());
+        }
+
+        if (recipientIds.isEmpty()) {
+            return;
+        }
+
+        notificationService.notifyUsersBatch(
+                recipientIds,
+                "POST_PINNED",
+                truncateNotificationTitle("Pinned Post: " + post.getTitle()),
+                truncateNotificationDescription(post.getContent()),
+                admin.getId(),
+                post.getCommunity() != null ? post.getCommunity().getId() : null,
+                pinTargetUrl
+        );
+    }
+
+    private Set<UUID> resolveAudienceRecipientIds(
+            TargetAudience targetAudience,
+            boolean allBranches,
+            List<String> targetBranches
+    ) {
         Set<UUID> recipientIds = new LinkedHashSet<>();
 
         if (targetAudience == TargetAudience.STUDENTS || targetAudience == TargetAudience.BOTH) {
-            for (StudentProfile sp : studentProfileRepository.findAll()) {
-                if (!sp.getUser().isActiveAndNotDeleted()) {
-                    continue;
-                }
-                if (allBranches || targetBranches.contains(sp.getBranch().getCode())) {
-                    recipientIds.add(sp.getUserId());
-                }
+            if (allBranches) {
+                recipientIds.addAll(studentProfileRepository.findActiveStudentUserIds());
+            } else if (!targetBranches.isEmpty()) {
+                recipientIds.addAll(studentProfileRepository.findActiveStudentUserIdsByBranchCodes(targetBranches));
             }
         }
         if (targetAudience == TargetAudience.ALUMNI || targetAudience == TargetAudience.BOTH) {
-            for (AlumniProfile ap : alumniProfileRepository.findAll()) {
-                if (!ap.getUser().isActiveAndNotDeleted()) {
-                    continue;
-                }
-                if (allBranches || targetBranches.contains(ap.getBranch().getCode())) {
-                    recipientIds.add(ap.getUserId());
-                }
+            if (allBranches) {
+                recipientIds.addAll(alumniProfileRepository.findActiveAlumniUserIds());
+            } else if (!targetBranches.isEmpty()) {
+                recipientIds.addAll(alumniProfileRepository.findActiveAlumniUserIdsByBranchCodes(targetBranches));
             }
         }
+        return recipientIds;
+    }
 
-        for (UUID recipientId : recipientIds) {
-            notificationService.notifyUser(
-                    recipientId,
-                    "OFFICIAL_ANNOUNCEMENT",
-                    "Official Announcement: " + announcement.getTitle(),
-                    announcement.getContent().length() > 160
-                            ? announcement.getContent().substring(0, 157) + "..."
-                            : announcement.getContent(),
-                    admin.getId(),
-                    null,
-                    "/home"
-            );
+    private static String truncateNotificationTitle(String value) {
+        if (value == null || value.length() <= 180) {
+            return value;
         }
+        return value.substring(0, 177) + "...";
+    }
+
+    private static String truncateNotificationDescription(String value) {
+        if (value == null || value.length() <= 160) {
+            return value;
+        }
+        return value.substring(0, 157) + "...";
     }
 
     private FeedDtos.PostResponse loadSinglePostResponse(Post post, VistaraUserPrincipal viewer) {
@@ -502,6 +697,10 @@ public class FeedService {
         boolean allBranches = audience == null || audience.isAllBranches();
         TargetAudience targetAudience = audience != null ? audience.getTargetAudience() : null;
 
+        boolean pinnedByAdmin = pin != null
+                && pin.getPinnedByUser() != null
+                && pin.getPinnedByUser().getRole() == UserRole.ADMIN;
+
         return new FeedDtos.PostResponse(
                 post.getId(),
                 post.getPostType(),
@@ -523,8 +722,9 @@ public class FeedService {
                 attachments.stream().map(FeedDtos.AttachmentDto::from).toList(),
                 pin != null,
                 pin != null ? pin.getPinnedByUser().getId() : null,
-                pin != null ? (pin.getPinnedByUser().getRole() == UserRole.ADMIN ? "Vistara Administration" : pin.getPinnedByUser().getFullName()) : null,
+                pin != null ? (pinnedByAdmin ? "Vistara Administration" : pin.getPinnedByUser().getFullName()) : null,
                 pin != null ? pin.getPinnedAt() : null,
+                pinnedByAdmin,
                 likesCount,
                 likedByMe,
                 comments.size(),

@@ -23,4 +23,6 @@ public interface QuestionRepository extends JpaRepository<Question, UUID>, JpaSp
             ORDER BY q.tag ASC
             """)
     List<QuestionTag> findPublishedTags();
+
+    long countByStatus(QuestionStatus status);
 }

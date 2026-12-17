@@ -137,7 +137,7 @@ class Phase7FeedWebMvcTest {
                 UUID.randomUUID(), type, authorId, "Author", type.name(), null, null, null,
                 "Title", "Content", null, List.of(), null, null,
                 type == PostType.ADMIN_ANNOUNCEMENT ? TargetAudience.BOTH : null,
-                true, List.of("ALL"), List.of(), false, null, null, null,
+                true, List.of("ALL"), List.of(), false, null, null, null, false,
                 0, false, 0, List.of(), true, true, true, Instant.now(), Instant.now()
         );
     }

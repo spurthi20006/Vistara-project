@@ -106,7 +106,7 @@ export function AdminLoginPage() {
             {authError && (
               <div className="error-summary" role="alert">
                 <h3>Authentication Error</h3>
-                <p style={{ margin: 0 }}>{authError}</p>
+                <p style={{ margin: 0, whiteSpace: 'pre-line' }}>{authError}</p>
               </div>
             )}
 

@@ -228,7 +228,7 @@ class Phase9LiveDatabaseIntegrationTest {
                 alumniMentor.getId(), PageRequest.of(0, 10)
         ).getContent();
         assertThat(mentorNotifs).hasSize(1);
-        assertThat(mentorNotifs.get(0).getNotificationType()).isEqualTo("project_interaction");
+        assertThat(mentorNotifs.get(0).getNotificationType()).isEqualTo("PROJECT_INTERACTION");
         assertThat(mentorNotifs.get(0).getTargetUrl()).isEqualTo("/projects/" + projectId);
 
         // Non-owner student cannot edit or delete

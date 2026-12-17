@@ -14,4 +14,6 @@ public interface PostRepository extends JpaRepository<Post, UUID> {
 
     @EntityGraph(attributePaths = {"authorUser", "community"})
     Optional<Post> findWithDetailsByIdAndStatus(UUID id, PostStatus status);
+
+    long countByStatus(PostStatus status);
 }

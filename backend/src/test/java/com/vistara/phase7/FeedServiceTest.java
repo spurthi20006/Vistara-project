@@ -2,6 +2,7 @@ package com.vistara.phase7;
 
 import com.vistara.admin.AuditLogService;
 import com.vistara.common.exception.ForbiddenException;
+import com.vistara.community.Community;
 import com.vistara.community.CommunityRepository;
 import com.vistara.feed.*;
 import com.vistara.feed.dto.FeedDtos;
@@ -12,6 +13,7 @@ import com.vistara.profile.AlumniProfileRepository;
 import com.vistara.profile.StudentProfile;
 import com.vistara.profile.StudentProfileRepository;
 import com.vistara.security.VistaraUserPrincipal;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -31,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,6 +54,7 @@ class FeedServiceTest {
     @Mock private BranchRepository branchRepository;
     @Mock private NotificationService notificationService;
     @Mock private AuditLogService auditLogService;
+    @Mock private StorageService storageService;
 
     private FeedService feedService;
 
@@ -60,7 +64,7 @@ class FeedServiceTest {
                 postRepository, audienceRepository, branchTargetRepository, attachmentRepository,
                 pinRepository, likeRepository, commentRepository, appUserRepository,
                 studentProfileRepository, alumniProfileRepository, communityRepository,
-                branchRepository, notificationService, auditLogService
+                branchRepository, notificationService, auditLogService, storageService
         );
     }
 
@@ -157,6 +161,273 @@ class FeedServiceTest {
         assertThat(pinnedResponse.authorName()).isEqualTo("Priya Nair");
         verify(pinRepository).save(any(PostPin.class));
         verify(auditLogService).record(eq(adminId), eq("POST_PINNED"), eq("POST"), eq(alumniPost.getId()), any(), eq("ALUMNI"), any(), any());
+    }
+
+    @Test
+    void createAnnouncementUsesTargetedQueriesAndBatchNotifications() {
+        UUID adminId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        UUID alumniId = UUID.randomUUID();
+        AppUser admin = user(adminId, "admin@vistara.edu.in", "Admin", UserRole.ADMIN);
+
+        when(appUserRepository.findById(adminId)).thenReturn(Optional.of(admin));
+        when(branchRepository.existsById("CS&E")).thenReturn(true);
+        when(postRepository.save(any(Post.class))).thenAnswer(inv -> {
+            Post saved = inv.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            saved.setCreatedAt(Instant.now());
+            saved.setUpdatedAt(Instant.now());
+            return saved;
+        });
+        when(studentProfileRepository.findActiveStudentUserIdsByBranchCodes(List.of("CS&E")))
+                .thenReturn(List.of(studentId));
+        when(alumniProfileRepository.findActiveAlumniUserIdsByBranchCodes(List.of("CS&E")))
+                .thenReturn(List.of(alumniId));
+
+        FeedDtos.CreateAnnouncementRequest req = new FeedDtos.CreateAnnouncementRequest(
+                "Placement Drive",
+                "CS&E placement briefing at 10 AM.",
+                "Placements",
+                List.of("placements"),
+                null,
+                null,
+                TargetAudience.BOTH,
+                false,
+                List.of("CS&E"),
+                List.of(),
+                false
+        );
+
+        feedService.createAnnouncement(adminId, req);
+
+        verify(studentProfileRepository, never()).findAll();
+        verify(alumniProfileRepository, never()).findAll();
+        verify(notificationService).notifyUsersBatch(
+                eq(new java.util.LinkedHashSet<>(List.of(studentId, alumniId))),
+                eq("OFFICIAL_ANNOUNCEMENT"),
+                eq("Official Announcement: Placement Drive"),
+                eq("CS&E placement briefing at 10 AM."),
+                eq(adminId),
+                eq(null),
+                eq("/home")
+        );
+    }
+
+    @Test
+    void homeFeedTriggersCoverAlumniPostCommunityPostLikesCommentsAndPinDeduplication() {
+        UUID alumniId = UUID.randomUUID();
+        UUID connectedStudentId = UUID.randomUUID();
+        UUID commUserId = UUID.randomUUID();
+        UUID communityId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+
+        AppUser alumni = user(alumniId, "alum@biet.edu", "Priya", UserRole.ALUMNI);
+        AppUser connected = user(connectedStudentId, "stud@biet.edu", "Kabir", UserRole.STUDENT);
+        AppUser commUser = user(commUserId, "club@biet.edu", "IEEE", UserRole.COMMUNITY);
+        AppUser admin = user(adminId, "admin@vistara.edu.in", "Admin", UserRole.ADMIN);
+
+        Community community = new Community();
+        community.setId(communityId);
+        community.setName("IEEE Club");
+        community.setAccountUser(commUser);
+
+        when(appUserRepository.findById(alumniId)).thenReturn(Optional.of(alumni));
+        when(appUserRepository.findById(connectedStudentId)).thenReturn(Optional.of(connected));
+        when(appUserRepository.findById(commUserId)).thenReturn(Optional.of(commUser));
+        when(appUserRepository.findById(adminId)).thenReturn(Optional.of(admin));
+        when(communityRepository.findByAccountUserId(commUserId)).thenReturn(Optional.of(community));
+        when(postRepository.save(any(Post.class))).thenAnswer(inv -> {
+            Post p = inv.getArgument(0);
+            if (p.getId() == null) p.setId(UUID.randomUUID());
+            p.setCreatedAt(Instant.now());
+            p.setUpdatedAt(Instant.now());
+            return p;
+        });
+
+        // 1. Alumni post notifies connected peers with FEED_POST
+        when(notificationService.findConnectedPeerIds(alumniId)).thenReturn(List.of(connectedStudentId));
+        var alumniPostResp = feedService.createAlumniPost(alumniId, new FeedDtos.CreateFeedPostRequest(
+                "Alumni Note", "Tips for interviews.", null, null, null, null, List.of(), false
+        ));
+        verify(notificationService).notifyUsersBatch(
+                eq(List.of(connectedStudentId)),
+                eq("FEED_POST"),
+                any(),
+                any(),
+                eq(alumniId),
+                eq(null),
+                eq("/home?postId=" + alumniPostResp.id())
+        );
+
+        // 2. Community post notifies active student members with COMMUNITY_POST
+        when(notificationService.findActiveApprovedStudentMemberIds(communityId)).thenReturn(List.of(connectedStudentId));
+        var commPostResp = feedService.createCommunityPost(commUserId, new FeedDtos.CreateFeedPostRequest(
+                "Club Meetup", "Join us Friday.", null, null, null, null, List.of(), false
+        ));
+        verify(notificationService).notifyUsersBatch(
+                eq(List.of(connectedStudentId)),
+                eq("COMMUNITY_POST"),
+                any(),
+                any(),
+                eq(commUserId),
+                eq(communityId),
+                eq("/home?postId=" + commPostResp.id())
+        );
+
+        // 3. Like & comment on alumni post notify author with FEED_POST (and re-like deduplicates)
+        Post alumniPost = post(alumniPostResp.id(), PostType.ALUMNI_POST, alumni, "Alumni Note", Instant.now());
+        when(postRepository.findWithDetailsByIdAndStatus(alumniPost.getId(), PostStatus.PUBLISHED))
+                .thenReturn(Optional.of(alumniPost));
+        when(likeRepository.existsByIdPostIdAndIdUserId(alumniPost.getId(), connectedStudentId)).thenReturn(false);
+        when(notificationService.existsForRecipientAndActorAndTarget(
+                eq(alumniId), any(), eq(connectedStudentId), eq("/home?postId=" + alumniPost.getId())
+        )).thenReturn(false, true);
+        when(commentRepository.save(any(PostComment.class))).thenAnswer(inv -> {
+            PostComment c = inv.getArgument(0);
+            c.setId(UUID.randomUUID());
+            c.setCreatedAt(Instant.now());
+            return c;
+        });
+
+        feedService.toggleLike(alumniPost.getId(), principal(connectedStudentId, UserRole.STUDENT));
+        feedService.toggleLike(alumniPost.getId(), principal(connectedStudentId, UserRole.STUDENT));
+        feedService.addComment(alumniPost.getId(), principal(connectedStudentId, UserRole.STUDENT), new FeedDtos.CreateCommentRequest("Helpful!"));
+
+        verify(notificationService, org.mockito.Mockito.times(2)).notifyUser(
+                eq(alumniId), eq("FEED_POST"), any(), any(), eq(connectedStudentId), eq(null), eq("/home?postId=" + alumniPost.getId())
+        );
+
+        // 4. Admin pin notifies once on unpinned -> pinned, and skips duplicate on unpin -> re-pin
+        when(pinRepository.findById(alumniPost.getId())).thenReturn(Optional.empty());
+        when(studentProfileRepository.findActiveStudentUserIds()).thenReturn(List.of(connectedStudentId));
+        when(alumniProfileRepository.findActiveAlumniUserIds()).thenReturn(List.of(alumniId));
+        when(notificationService.existsByTypeAndTargetUrl("POST_PINNED", "/home?postId=" + alumniPost.getId()))
+                .thenReturn(false, true);
+
+        feedService.togglePin(alumniPost.getId(), principal(adminId, UserRole.ADMIN));
+        feedService.togglePin(alumniPost.getId(), principal(adminId, UserRole.ADMIN));
+        verify(notificationService, org.mockito.Mockito.times(1)).notifyUsersBatch(
+                any(), eq("POST_PINNED"), any(), any(), eq(adminId), eq(null), eq("/home?postId=" + alumniPost.getId())
+        );
+    }
+
+    @Test
+    void postResponseExposesPinnedByAdminDistinguishingAdminFromNonAdminPins() {
+        UUID adminId = UUID.randomUUID();
+        UUID alumniId = UUID.randomUUID();
+        AppUser admin = user(adminId, "admin@vistara.edu.in", "Admin", UserRole.ADMIN);
+        AppUser alumni = user(alumniId, "alum@biet.edu", "Priya Nair", UserRole.ALUMNI);
+
+        Post adminPinnedPost = post(UUID.randomUUID(), PostType.ALUMNI_POST, alumni, "Admin Pinned", Instant.now());
+        PostPin adminPin = new PostPin();
+        adminPin.setPostId(adminPinnedPost.getId());
+        adminPin.setPost(adminPinnedPost);
+        adminPin.setPinnedByUser(admin);
+        adminPin.setPinnedAt(Instant.now());
+
+        Post selfPinnedPost = post(UUID.randomUUID(), PostType.ALUMNI_POST, alumni, "Self Pinned", Instant.now().minusSeconds(10));
+        PostPin alumniPin = new PostPin();
+        alumniPin.setPostId(selfPinnedPost.getId());
+        alumniPin.setPost(selfPinnedPost);
+        alumniPin.setPinnedByUser(alumni);
+        alumniPin.setPinnedAt(Instant.now().minusSeconds(10));
+
+        when(postRepository.findAllByStatusOrderByCreatedAtDesc(PostStatus.PUBLISHED))
+                .thenReturn(List.of(adminPinnedPost, selfPinnedPost));
+        when(audienceRepository.findAllByPostIdIn(any())).thenReturn(List.of());
+        when(branchTargetRepository.findAllByIdPostIdIn(any())).thenReturn(List.of());
+        when(pinRepository.findAllByPostIdIn(any())).thenReturn(List.of(adminPin, alumniPin));
+        when(attachmentRepository.findAllByPostIdInOrderByCreatedAtAsc(any())).thenReturn(List.of());
+        when(commentRepository.findAllByPostIdInOrderByCreatedAtAsc(any())).thenReturn(List.of());
+        when(likeRepository.findAllByIdPostIdIn(any())).thenReturn(List.of());
+
+        var feed = feedService.getFeed(principal(UUID.randomUUID(), UserRole.STUDENT), null, null, 0, 20);
+        assertThat(feed.content()).hasSize(2);
+        assertThat(feed.content().get(0).pinnedByAdmin()).isTrue();
+        assertThat(feed.content().get(0).pinnedByName()).isEqualTo("Vistara Administration");
+        assertThat(feed.content().get(0).authorName()).isEqualTo("Priya Nair");
+        assertThat(feed.content().get(1).pinnedByAdmin()).isFalse();
+        assertThat(feed.content().get(1).pinnedByName()).isEqualTo("Priya Nair");
+    }
+
+    @Test
+    void adminAnnouncementEditDeleteAndSelfPinUnpinRecordAuditLogsWithoutBreakingModerationAudit() {
+        UUID adminId = UUID.randomUUID();
+        UUID alumniId = UUID.randomUUID();
+        AppUser admin = user(adminId, "admin@vistara.edu.in", "Admin", UserRole.ADMIN);
+        AppUser alumni = user(alumniId, "alum@biet.edu", "Priya Nair", UserRole.ALUMNI);
+        VistaraUserPrincipal adminPrincipal = principal(adminId, UserRole.ADMIN);
+
+        Post announcement = post(UUID.randomUUID(), PostType.ADMIN_ANNOUNCEMENT, admin, "Exam Notice", Instant.now());
+        PostAudience audience = new PostAudience();
+        audience.setPostId(announcement.getId());
+        audience.setPost(announcement);
+        audience.setTargetAudience(TargetAudience.STUDENTS);
+        audience.setAllBranches(true);
+
+        when(postRepository.findWithDetailsByIdAndStatus(announcement.getId(), PostStatus.PUBLISHED))
+                .thenReturn(Optional.of(announcement));
+        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(audienceRepository.findById(announcement.getId())).thenReturn(Optional.of(audience));
+        when(appUserRepository.findById(adminId)).thenReturn(Optional.of(admin));
+        when(attachmentRepository.findAllByPostIdOrderByCreatedAtAsc(announcement.getId())).thenReturn(List.of());
+        when(commentRepository.findAllByPostIdOrderByCreatedAtAsc(announcement.getId())).thenReturn(List.of());
+
+        // 1. Editing an ADMIN_ANNOUNCEMENT records ANNOUNCEMENT_UPDATED
+        feedService.updatePost(
+                announcement.getId(),
+                adminPrincipal,
+                new FeedDtos.UpdatePostRequest("Exam Notice Updated", "Updated content.", null, List.of(), null, null, TargetAudience.STUDENTS, true, List.of(), List.of())
+        );
+        verify(auditLogService).record(
+                eq(adminId), eq("ANNOUNCEMENT_UPDATED"), eq("POST"), eq(announcement.getId()),
+                eq(admin.getEmail()), eq("ADMIN"), eq(null), any()
+        );
+
+        // 2. Failed edit (unauthorized alumni) does not record audit log
+        assertThatThrownBy(() -> feedService.updatePost(
+                announcement.getId(),
+                principal(alumniId, UserRole.ALUMNI),
+                new FeedDtos.UpdatePostRequest("Hack", "Nope", null, List.of(), null, null, null, null, null, List.of())
+        )).isInstanceOf(ForbiddenException.class);
+        verify(auditLogService, org.mockito.Mockito.times(1)).record(
+                any(), eq("ANNOUNCEMENT_UPDATED"), any(), any(), any(), any(), any(), any()
+        );
+
+        // 3. Admin self-pin & self-unpin of own announcement record POST_PINNED and POST_UNPINNED
+        PostPin existingPin = new PostPin();
+        existingPin.setPostId(announcement.getId());
+        existingPin.setPost(announcement);
+        existingPin.setPinnedByUser(admin);
+        when(pinRepository.findById(announcement.getId())).thenReturn(Optional.empty(), Optional.of(existingPin));
+        when(pinRepository.findWithUserByPostId(announcement.getId())).thenReturn(Optional.of(existingPin), Optional.empty());
+
+        feedService.togglePin(announcement.getId(), adminPrincipal);
+        feedService.togglePin(announcement.getId(), adminPrincipal);
+        verify(auditLogService).record(
+                eq(adminId), eq("POST_PINNED"), eq("POST"), eq(announcement.getId()),
+                eq(admin.getEmail()), eq("ADMIN"), eq(null), any()
+        );
+        verify(auditLogService).record(
+                eq(adminId), eq("POST_UNPINNED"), eq("POST"), eq(announcement.getId()),
+                eq(admin.getEmail()), eq("ADMIN"), eq(null), any()
+        );
+
+        // 4. Admin deleting own announcement records ANNOUNCEMENT_DELETED; moderating alumni post records POST_MODERATED_DELETED
+        feedService.deletePost(announcement.getId(), adminPrincipal);
+        verify(auditLogService).record(
+                eq(adminId), eq("ANNOUNCEMENT_DELETED"), eq("POST"), eq(announcement.getId()),
+                eq(admin.getEmail()), eq("ADMIN"), eq("Deleted by administrator"), any()
+        );
+
+        Post alumniPost = post(UUID.randomUUID(), PostType.ALUMNI_POST, alumni, "Alumni Post", Instant.now());
+        when(postRepository.findWithDetailsByIdAndStatus(alumniPost.getId(), PostStatus.PUBLISHED))
+                .thenReturn(Optional.of(alumniPost));
+        feedService.deletePost(alumniPost.getId(), adminPrincipal);
+        verify(auditLogService).record(
+                eq(adminId), eq("POST_MODERATED_DELETED"), eq("POST"), eq(alumniPost.getId()),
+                eq(alumni.getEmail()), eq("ALUMNI"), eq("Moderated by administrator"), any()
+        );
     }
 
     private static AppUser user(UUID id, String email, String name, UserRole role) {

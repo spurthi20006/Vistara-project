@@ -4,6 +4,12 @@ import { PageMeta } from '../PageMeta';
 import { useAppData } from '../../context/AppDataContext';
 import { useToast } from '../../hooks/useToast';
 import * as feedService from '../../services/feedService';
+import {
+  STORAGE_LIMITS,
+  deleteStorageObject,
+  uploadStorageFile,
+  validateClientFile,
+} from '../../services/storageService';
 import { useCommunityDashboard } from '../../hooks/useCommunityDashboard';
 import {
   canUserPublishCommunityPost,
@@ -124,24 +130,136 @@ export function CommunityDashboard() {
     setSearchParams(next, { replace: true });
   };
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({
     name: '',
     category: '',
     location: '',
     meetingSchedule: '',
     bio: '',
+    logoUrl: '',
+    logoStoragePath: '',
+    bannerUrl: '',
+    bannerStoragePath: '',
+  });
+  const [logoUpload, setLogoUpload] = useState({
+    uploading: false,
+    progress: 0,
+    error: '',
+    pendingOrphan: null,
+  });
+  const [bannerUpload, setBannerUpload] = useState({
+    uploading: false,
+    progress: 0,
+    error: '',
+    pendingOrphan: null,
   });
 
-  useEffect(() => {
-    if (!managedCommunity) return;
+  const resetProfileFormFromCommunity = useCallback((community) => {
+    if (!community) return;
     setProfileForm({
-      name: managedCommunity.name || '',
-      category: managedCommunity.category || '',
-      location: managedCommunity.location || '',
-      meetingSchedule: managedCommunity.meetingSchedule || '',
-      bio: managedCommunity.description || '',
+      name: community.name || '',
+      category: community.category || '',
+      location: community.location || '',
+      meetingSchedule: community.meetingSchedule || '',
+      bio: community.description || community.bio || '',
+      logoUrl: community.logo || '',
+      logoStoragePath: community.logoStoragePath || '',
+      bannerUrl: community.banner || '',
+      bannerStoragePath: community.bannerStoragePath || '',
     });
-  }, [managedCommunity]);
+  }, []);
+
+  useEffect(() => {
+    resetProfileFormFromCommunity(managedCommunity);
+  }, [managedCommunity, resetProfileFormFromCommunity]);
+
+  const cleanupOrphanQuietly = useCallback(async (orphan) => {
+    if (!orphan?.bucket || !orphan?.storagePath) return;
+    try {
+      await deleteStorageObject(orphan.bucket, orphan.storagePath);
+    } catch {
+      // Best-effort orphan cleanup
+    }
+  }, []);
+
+  const cleanupUnsavedOrphans = useCallback(async () => {
+    await Promise.all([
+      cleanupOrphanQuietly(logoUpload.pendingOrphan),
+      cleanupOrphanQuietly(bannerUpload.pendingOrphan),
+    ]);
+    setLogoUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
+    setBannerUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
+  }, [bannerUpload.pendingOrphan, cleanupOrphanQuietly, logoUpload.pendingOrphan]);
+
+  const handleBrandingFileSelect = async (kind, event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const isLogo = kind === 'logo';
+    const category = isLogo ? 'COMMUNITY_LOGO' : 'COMMUNITY_BANNER';
+    const setUploadState = isLogo ? setLogoUpload : setBannerUpload;
+    const currentOrphan = isLogo ? logoUpload.pendingOrphan : bannerUpload.pendingOrphan;
+
+    const validationError = validateClientFile(file, category);
+    if (validationError) {
+      setUploadState((prev) => ({ ...prev, error: validationError }));
+      return;
+    }
+
+    setUploadState((prev) => ({ ...prev, uploading: true, progress: 0, error: '' }));
+    try {
+      const uploaded = await uploadStorageFile(category, file, {
+        onProgress: (pct) => {
+          setUploadState((prev) => ({ ...prev, progress: pct }));
+        },
+      });
+      if (currentOrphan) {
+        await cleanupOrphanQuietly(currentOrphan);
+      }
+      const nextOrphan = uploaded?.bucket && uploaded?.storagePath
+        ? { bucket: uploaded.bucket, storagePath: uploaded.storagePath }
+        : null;
+
+      setProfileForm((prev) => (
+        isLogo
+          ? {
+              ...prev,
+              logoUrl: uploaded?.url || '',
+              logoStoragePath: uploaded?.storagePath || '',
+            }
+          : {
+              ...prev,
+              bannerUrl: uploaded?.url || '',
+              bannerStoragePath: uploaded?.storagePath || '',
+            }
+      ));
+      setUploadState({ uploading: false, progress: 100, error: '', pendingOrphan: nextOrphan });
+    } catch (uploadError) {
+      setUploadState((prev) => ({
+        ...prev,
+        uploading: false,
+        progress: 0,
+        error: uploadError?.message || `Unable to upload community ${kind}.`,
+      }));
+    }
+  };
+
+  const handleRemoveBranding = async (kind) => {
+    const isLogo = kind === 'logo';
+    const currentOrphan = isLogo ? logoUpload.pendingOrphan : bannerUpload.pendingOrphan;
+    if (currentOrphan) {
+      await cleanupOrphanQuietly(currentOrphan);
+    }
+    if (isLogo) {
+      setLogoUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
+      setProfileForm((prev) => ({ ...prev, logoUrl: '', logoStoragePath: '' }));
+    } else {
+      setBannerUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
+      setProfileForm((prev) => ({ ...prev, bannerUrl: '', bannerStoragePath: '' }));
+    }
+  };
 
   const navGroups = [
     {
@@ -191,6 +309,14 @@ export function CommunityDashboard() {
 
   const handleSaveCommunityProfile = async (e) => {
     e.preventDefault();
+    if (logoUpload.uploading || bannerUpload.uploading) {
+      showToast({
+        type: 'error',
+        title: 'Upload in progress',
+        message: 'Please wait for image uploads to finish before saving.',
+      });
+      return;
+    }
     if (profileForm.name.trim().length < 2) {
       showToast({
         type: 'error',
@@ -199,6 +325,7 @@ export function CommunityDashboard() {
       });
       return;
     }
+    setIsSavingProfile(true);
     try {
       await updateCommunityProfile({
         name: profileForm.name.trim(),
@@ -209,10 +336,14 @@ export function CommunityDashboard() {
         description: profileForm.bio.trim(),
         purpose: managedCommunity.purpose || null,
         proposedActivities: managedCommunity.proposedActivities || null,
-        logoUrl: managedCommunity.logo || null,
-        bannerUrl: managedCommunity.banner || null,
+        logoUrl: profileForm.logoUrl || null,
+        logoStoragePath: profileForm.logoStoragePath || null,
+        bannerUrl: profileForm.bannerUrl || null,
+        bannerStoragePath: profileForm.bannerStoragePath || null,
         tags: managedCommunity.tags || [],
       });
+      setLogoUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
+      setBannerUpload({ uploading: false, progress: 0, error: '', pendingOrphan: null });
       setIsEditingProfile(false);
       showToast({
         type: 'success',
@@ -220,11 +351,15 @@ export function CommunityDashboard() {
         message: `Saved profile details for ${profileForm.name.trim()}.`,
       });
     } catch (saveError) {
+      await cleanupUnsavedOrphans();
+      resetProfileFormFromCommunity(managedCommunity);
       showToast({
         type: 'error',
         title: 'Unable to save profile',
         message: saveError?.message || 'Community profile changes could not be saved.',
       });
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
@@ -318,14 +453,11 @@ export function CommunityDashboard() {
             <button
               type="button"
               className="btn btn-sm cdash-header-btn"
-              onClick={() => {
-                setProfileForm({
-                  name: managedCommunity?.name || '',
-                  category: managedCommunity?.category || '',
-                  location: managedCommunity?.location || '',
-                  meetingSchedule: managedCommunity?.meetingSchedule || '',
-                  bio: managedCommunity?.description || managedCommunity?.bio || '',
-                });
+              onClick={async () => {
+                if (isEditingProfile) {
+                  await cleanupUnsavedOrphans();
+                }
+                resetProfileFormFromCommunity(managedCommunity);
                 setIsEditingProfile((prev) => !prev);
               }}
             >
@@ -405,12 +537,134 @@ export function CommunityDashboard() {
                 onChange={(e) => setProfileForm({ ...profileForm, bio: e.target.value })}
               />
             </div>
+
+            <div className="cdash-branding-grid">
+              <div className="cdash-branding-card">
+                <span className="form-label">Community Logo</span>
+                <p className="cdash-branding-hint">{STORAGE_LIMITS.COMMUNITY_LOGO.description}</p>
+                <div className="cdash-branding-preview-row">
+                  {profileForm.logoUrl ? (
+                    <img
+                      src={profileForm.logoUrl}
+                      alt="Community logo preview"
+                      className="cdash-branding-logo-preview"
+                    />
+                  ) : (
+                    <div className="cdash-branding-logo-placeholder" aria-hidden="true">
+                      No logo
+                    </div>
+                  )}
+                  <div className="cdash-branding-actions">
+                    <label className="btn btn-outline btn-sm cdash-upload-label">
+                      {logoUpload.uploading
+                        ? 'Uploading...'
+                        : profileForm.logoUrl
+                          ? 'Replace Logo'
+                          : 'Upload Logo'}
+                      <input
+                        type="file"
+                        accept={STORAGE_LIMITS.COMMUNITY_LOGO.accept}
+                        className="cdash-file-input"
+                        disabled={logoUpload.uploading || isSavingProfile}
+                        onChange={(e) => handleBrandingFileSelect('logo', e)}
+                      />
+                    </label>
+                    {profileForm.logoUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={logoUpload.uploading || isSavingProfile}
+                        onClick={() => handleRemoveBranding('logo')}
+                      >
+                        Remove Logo
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {logoUpload.uploading && (
+                  <div className="cdash-progress-track" aria-label="Logo upload progress">
+                    <div
+                      className="cdash-progress-fill"
+                      style={{ width: `${logoUpload.progress}%` }}
+                    />
+                  </div>
+                )}
+                {logoUpload.error && (
+                  <p className="cdash-upload-error" role="alert">{logoUpload.error}</p>
+                )}
+              </div>
+
+              <div className="cdash-branding-card">
+                <span className="form-label">Community Banner</span>
+                <p className="cdash-branding-hint">{STORAGE_LIMITS.COMMUNITY_BANNER.description}</p>
+                {profileForm.bannerUrl ? (
+                  <img
+                    src={profileForm.bannerUrl}
+                    alt="Community banner preview"
+                    className="cdash-branding-banner-preview"
+                  />
+                ) : (
+                  <div className="cdash-branding-banner-placeholder" aria-hidden="true">
+                    No banner uploaded
+                  </div>
+                )}
+                <div className="cdash-branding-actions">
+                  <label className="btn btn-outline btn-sm cdash-upload-label">
+                    {bannerUpload.uploading
+                      ? 'Uploading...'
+                      : profileForm.bannerUrl
+                        ? 'Replace Banner'
+                        : 'Upload Banner'}
+                    <input
+                      type="file"
+                      accept={STORAGE_LIMITS.COMMUNITY_BANNER.accept}
+                      className="cdash-file-input"
+                      disabled={bannerUpload.uploading || isSavingProfile}
+                      onChange={(e) => handleBrandingFileSelect('banner', e)}
+                    />
+                  </label>
+                  {profileForm.bannerUrl && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={bannerUpload.uploading || isSavingProfile}
+                      onClick={() => handleRemoveBranding('banner')}
+                    >
+                      Remove Banner
+                    </button>
+                  )}
+                </div>
+                {bannerUpload.uploading && (
+                  <div className="cdash-progress-track" aria-label="Banner upload progress">
+                    <div
+                      className="cdash-progress-fill"
+                      style={{ width: `${bannerUpload.progress}%` }}
+                    />
+                  </div>
+                )}
+                {bannerUpload.error && (
+                  <p className="cdash-upload-error" role="alert">{bannerUpload.error}</p>
+                )}
+              </div>
+            </div>
+
             <div className="cdash-actions-row">
-              <button type="submit" className="btn btn-primary btn-sm">Save Profile</button>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={isSavingProfile || logoUpload.uploading || bannerUpload.uploading}
+              >
+                {isSavingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                onClick={() => setIsEditingProfile(false)}
+                disabled={isSavingProfile}
+                onClick={async () => {
+                  await cleanupUnsavedOrphans();
+                  resetProfileFormFromCommunity(managedCommunity);
+                  setIsEditingProfile(false);
+                }}
               >
                 Cancel
               </button>

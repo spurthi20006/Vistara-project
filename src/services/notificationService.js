@@ -70,13 +70,29 @@ function requireNotificationId(id) {
 
 export function createNotificationService(client = apiClient) {
   return {
-    async list(role, page = 0, size = NOTIFICATION_PAGE_SIZE) {
+    async list(role, page = 0, size = NOTIFICATION_PAGE_SIZE, filters = {}) {
       assertNotificationRole(role);
       const requestedPage = Math.max(0, Math.floor(Number(page) || 0));
-      const response = await client.get('/notifications', {
-        params: { page: requestedPage, size: normalizePageSize(size) },
-      });
+      const params = { page: requestedPage, size: normalizePageSize(size) };
+      if (filters?.unreadOnly === true) {
+        params.unreadOnly = true;
+      }
+      const normalizedType = String(filters?.type || '').trim().toUpperCase();
+      if (normalizedType) {
+        params.type = normalizedType;
+      }
+      const response = await client.get('/notifications', { params });
       return mapNotificationPage(response);
+    },
+
+    async getUnreadCount(role) {
+      assertNotificationRole(role);
+      const response = await client.get('/notifications/unread-count');
+      const unreadCount = Number(response?.unreadCount);
+      if (!Number.isInteger(unreadCount) || unreadCount < 0) {
+        throw new Error('Notification unread-count response is invalid.');
+      }
+      return { unreadCount };
     },
 
     async markRead(role, id) {

@@ -89,7 +89,7 @@ class ConnectionServiceTest {
 
         verify(notificationService).notifyUser(
                 eq(alumniId),
-                eq("connection_request"),
+                eq("CONNECTION_REQUEST"),
                 eq("New connection request"),
                 eq("Aarav Rao sent you a connection request."),
                 eq(studentId),
@@ -169,7 +169,7 @@ class ConnectionServiceTest {
         assertThat(accepted.viewerState()).isEqualTo(ViewerConnectionState.CONNECTED);
         verify(notificationService).notifyUser(
                 eq(requesterId),
-                eq("connection_accepted"),
+                eq("CONNECTION_ACCEPTED"),
                 eq("Connection request accepted"),
                 eq("Recipient accepted your connection request."),
                 eq(recipientId),

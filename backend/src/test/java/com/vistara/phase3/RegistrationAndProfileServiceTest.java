@@ -15,6 +15,7 @@ import com.vistara.profile.StudentExperienceRepository;
 import com.vistara.profile.StudentProfile;
 import com.vistara.profile.StudentProfileRepository;
 import com.vistara.profile.dto.UpdateStudentProfileRequest;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -51,6 +52,7 @@ class RegistrationAndProfileServiceTest {
     @Mock private StudentExperienceRepository experienceRepository;
     @Mock private AlumniProfileRepository alumniProfileRepository;
     @Mock private UserQueryService userQueryService;
+    @Mock private StorageService storageService;
 
     private RegistrationService registrationService;
     private ProfileService profileService;
@@ -62,7 +64,8 @@ class RegistrationAndProfileServiceTest {
         );
         profileService = new ProfileService(
                 studentProfileRepository, certificateRepository, experienceRepository,
-                alumniProfileRepository, branchRepository, userQueryService
+                alumniProfileRepository, branchRepository, userQueryService,
+                appUserRepository, storageService
         );
     }
 

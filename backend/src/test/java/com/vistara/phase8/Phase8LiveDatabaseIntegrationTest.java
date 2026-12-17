@@ -305,7 +305,7 @@ class Phase8LiveDatabaseIntegrationTest {
                 studentB.getId(), org.springframework.data.domain.PageRequest.of(0, 20)
         ).getContent();
         assertThat(bNotifs).hasSize(1);
-        assertThat(bNotifs.get(0).getNotificationType()).isEqualTo("connection_request");
+        assertThat(bNotifs.get(0).getNotificationType()).isEqualTo("CONNECTION_REQUEST");
         assertThat(bNotifs.get(0).getActorUserId()).isEqualTo(studentA.getId());
 
         // Unrelated user cannot read/mark-read/delete studentB's notification
@@ -341,7 +341,7 @@ class Phase8LiveDatabaseIntegrationTest {
                 studentA.getId(), org.springframework.data.domain.PageRequest.of(0, 20)
         ).getContent();
         assertThat(aNotifs).hasSize(1);
-        assertThat(aNotifs.get(0).getNotificationType()).isEqualTo("connection_accepted");
+        assertThat(aNotifs.get(0).getNotificationType()).isEqualTo("CONNECTION_ACCEPTED");
         assertThat(aNotifs.get(0).getActorUserId()).isEqualTo(studentB.getId());
 
         // Both see connection in /api/v1/connections and /api/v1/connections/peers

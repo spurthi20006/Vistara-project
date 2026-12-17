@@ -1,27 +1,40 @@
-import { apiClient } from './apiClient';
+import { apiClient } from './apiClient.js';
 
 function toAttachments(postForm = {}) {
   const attachments = [];
 
-  if (postForm.photoUrl) {
+  const photos = Array.isArray(postForm.photoAttachments) && postForm.photoAttachments.length > 0
+    ? postForm.photoAttachments
+    : postForm.photoUrl
+      ? [{ url: postForm.photoUrl, storagePath: null, fileName: 'Post photo', mimeType: null, sizeBytes: null }]
+      : [];
+
+  for (const photo of photos) {
+    if (!photo?.url) continue;
     attachments.push({
       attachmentType: 'PHOTO',
-      fileName: 'Post photo',
-      mimeType: postForm.photoUrl.startsWith('data:image/') ? 'image/*' : null,
-      sizeBytes: null,
-      storagePath: null,
-      url: postForm.photoUrl,
+      fileName: photo.fileName || 'Post photo',
+      mimeType: photo.mimeType || (String(photo.url).startsWith('data:image/') ? 'image/*' : null),
+      sizeBytes: photo.sizeBytes ?? null,
+      storagePath: photo.storagePath || null,
+      url: photo.url,
     });
   }
 
-  if (postForm.videoUrl) {
+  const video = postForm.videoAttachment?.url
+    ? postForm.videoAttachment
+    : postForm.videoUrl
+      ? { url: postForm.videoUrl, storagePath: null, fileName: 'Post video', mimeType: null, sizeBytes: null }
+      : null;
+
+  if (video?.url) {
     attachments.push({
       attachmentType: 'VIDEO',
-      fileName: 'Post video',
-      mimeType: postForm.videoUrl.startsWith('data:video/') ? 'video/*' : null,
-      sizeBytes: null,
-      storagePath: null,
-      url: postForm.videoUrl,
+      fileName: video.fileName || 'Post video',
+      mimeType: video.mimeType || (String(video.url).startsWith('data:video/') ? 'video/*' : null),
+      sizeBytes: video.sizeBytes ?? null,
+      storagePath: video.storagePath || null,
+      url: video.url,
     });
   }
 
@@ -41,7 +54,8 @@ function toAttachments(postForm = {}) {
 
 export function mapPostResponseToUi(post, currentUserId = '') {
   const attachments = Array.isArray(post?.attachments) ? post.attachments : [];
-  const photo = attachments.find((item) => item.attachmentType === 'PHOTO');
+  const photos = attachments.filter((item) => item.attachmentType === 'PHOTO');
+  const photo = photos[0] || null;
   const video = attachments.find((item) => item.attachmentType === 'VIDEO');
   const file = attachments.find((item) => item.attachmentType === 'FILE');
 
@@ -61,7 +75,24 @@ export function mapPostResponseToUi(post, currentUserId = '') {
     schedule: post.scheduleLabel || '',
     linkUrl: post.linkUrl || '',
     photoUrl: photo?.url || '',
+    photoUrls: photos.map((p) => p.url).filter(Boolean),
+    photoAttachments: photos.map((p) => ({
+      url: p.url || '',
+      storagePath: p.storagePath || null,
+      fileName: p.fileName || 'Post photo',
+      mimeType: p.mimeType || null,
+      sizeBytes: p.sizeBytes ?? null,
+    })),
     videoUrl: video?.url || '',
+    videoAttachment: video
+      ? {
+          url: video.url || '',
+          storagePath: video.storagePath || null,
+          fileName: video.fileName || 'Post video',
+          mimeType: video.mimeType || null,
+          sizeBytes: video.sizeBytes ?? null,
+        }
+      : null,
     fileAttachment: file
       ? {
           name: file.fileName || 'Attachment',
@@ -83,6 +114,7 @@ export function mapPostResponseToUi(post, currentUserId = '') {
     isPinned: Boolean(post.pinned),
     pinnedBy: post.pinnedByName || '',
     pinnedAt: post.pinnedAt || '',
+    pinnedByAdmin: Boolean(post.pinnedByAdmin),
     canEdit: Boolean(post.canEdit),
     canDelete: Boolean(post.canDelete),
     canPin: Boolean(post.canPin),

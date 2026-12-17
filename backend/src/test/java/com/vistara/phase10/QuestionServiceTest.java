@@ -1,6 +1,7 @@
 package com.vistara.phase10;
 
 import com.vistara.common.exception.ForbiddenException;
+import com.vistara.notification.NotificationService;
 import com.vistara.question.Question;
 import com.vistara.question.QuestionAnswer;
 import com.vistara.question.QuestionAnswerRepository;
@@ -32,6 +33,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +45,7 @@ class QuestionServiceTest {
     @Mock private QuestionAnswerRepository answerRepository;
     @Mock private QuestionUpvoteRepository upvoteRepository;
     @Mock private AppUserRepository appUserRepository;
+    @Mock private NotificationService notificationService;
 
     private QuestionService service;
 
@@ -53,6 +56,7 @@ class QuestionServiceTest {
                 answerRepository,
                 upvoteRepository,
                 appUserRepository,
+                notificationService,
                 Clock.fixed(NOW, ZoneOffset.UTC)
         );
     }
@@ -181,6 +185,57 @@ class QuestionServiceTest {
 
         assertThat(answer.getStatus()).isEqualTo(QuestionStatus.REMOVED);
         verify(answerRepository).save(answer);
+    }
+
+    @Test
+    void notifiesQuestionAuthorOnAnswerAndUpvoteWithDeduplicationAndSelfExclusion() {
+        UUID questionId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        UUID responderId = UUID.randomUUID();
+        AppUser author = user(authorId, "Kabir Sharma", UserRole.STUDENT);
+        AppUser responder = user(responderId, "Aarav Mehta", UserRole.ALUMNI);
+        Question question = question(questionId, author);
+
+        when(appUserRepository.findById(authorId)).thenReturn(Optional.of(author));
+        when(appUserRepository.findById(responderId)).thenReturn(Optional.of(responder));
+        when(questionRepository.findPublishedWithAuthorById(questionId)).thenReturn(Optional.of(question));
+        when(answerRepository.save(any(QuestionAnswer.class))).thenAnswer(inv -> {
+            QuestionAnswer saved = inv.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            saved.setCreatedAt(NOW);
+            return saved;
+        });
+
+        // Responder answers -> notifies author
+        service.addAnswer(questionId, responderId, new QuestionDtos.CreateAnswerRequest("Great question, here is how."));
+        verify(notificationService).notifyUser(
+                eq(authorId),
+                eq("ENGAGEMENT"),
+                any(),
+                any(),
+                eq(responderId),
+                eq(null),
+                eq("/questions?questionId=" + questionId)
+        );
+
+        // Self-answer -> does not notify
+        service.addAnswer(questionId, authorId, new QuestionDtos.CreateAnswerRequest("Following up on my question."));
+        verify(notificationService, org.mockito.Mockito.never()).notifyUser(
+                eq(authorId), eq("ENGAGEMENT"), any(), any(), eq(authorId), any(), any()
+        );
+
+        // First upvote -> notifies author; re-upvote -> deduplicated
+        when(upvoteRepository.existsById(new QuestionUpvote.QuestionUpvoteId(questionId, responderId))).thenReturn(false);
+        when(upvoteRepository.countByIdQuestionId(questionId)).thenReturn(1L);
+        when(notificationService.existsForRecipientAndActorAndTarget(
+                eq(authorId), any(), eq(responderId), eq("/questions?questionId=" + questionId)
+        )).thenReturn(false, true);
+
+        service.toggleUpvote(questionId, responderId);
+        service.toggleUpvote(questionId, responderId);
+        verify(notificationService, org.mockito.Mockito.times(2)).notifyUser(
+                eq(authorId), eq("ENGAGEMENT"), any(), any(), eq(responderId), eq(null), eq("/questions?questionId=" + questionId)
+        );
     }
 
     @Test

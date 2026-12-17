@@ -440,3 +440,52 @@ test('Main Campus Feed aggregates only backend posts and keeps Projects and Q&A 
   assert.match(projectsPage, /addProject/);
   assert.match(questionsPage, /addQuestion/);
 });
+
+test('17. Admin pinning badge, distinct Pinned Posts section, edit-modal pin removal, and no empty Projects/Q&A tabs', () => {
+  const campusFeed = readSource('src/components/CampusFeed.jsx');
+  const feedService = readSource('src/services/feedService.js');
+  const adminService = readSource('src/services/adminService.js');
+
+  // feedService maps pinnedByAdmin cleanly
+  assert.ok(feedService.includes('pinnedByAdmin: Boolean(post.pinnedByAdmin)'));
+
+  // CampusFeed renders visible "📌 Pinned by Admin" for Admin-pinned posts and "📌 Pinned" otherwise
+  assert.ok(campusFeed.includes('pinnedByAdmin: Boolean(post.pinnedByAdmin)'));
+  assert.ok(campusFeed.includes("item.pinnedByAdmin ? '📌 Pinned by Admin' : '📌 Pinned'"));
+
+  // Distinct Pinned Posts section rendered only when pinnedFeedItems.length > 0, above regularFeedItems
+  assert.ok(campusFeed.includes('const pinnedFeedItems = useMemo('));
+  assert.ok(campusFeed.includes('const regularFeedItems = useMemo('));
+  assert.ok(campusFeed.includes('pinnedFeedItems.length > 0'));
+  assert.ok(campusFeed.includes('📌 Pinned Posts'));
+  assert.ok(
+    campusFeed.indexOf('pinnedFeedItems.map(renderFeedCard)') <
+      campusFeed.indexOf('regularFeedItems.map(renderFeedCard)')
+  );
+
+  // Edit modals do not render or submit the ignored isPinned field when editing
+  assert.ok(campusFeed.includes('...(editingPostId ? {} : { isPinned: Boolean(postForm.isPinned) })'));
+  assert.ok(
+    campusFeed.includes('...(editingCommunityPostId ? {} : { isPinned: Boolean(communityPostForm.isPinned) })')
+  );
+  assert.ok(campusFeed.includes('{!editingPostId && ('));
+  assert.ok(campusFeed.includes('{!editingCommunityPostId && ('));
+
+  // Empty Projects and Q&A tabs removed from CampusFeed
+  assert.equal(campusFeed.includes("setActiveTab('projects')"), false);
+  assert.equal(campusFeed.includes("setActiveTab('posts')"), false);
+
+  // Admin audit action filter list includes ANNOUNCEMENT_UPDATED and ANNOUNCEMENT_DELETED
+  assert.ok(adminService.includes("'ANNOUNCEMENT_UPDATED'"));
+  assert.ok(adminService.includes("'ANNOUNCEMENT_DELETED'"));
+});
+
+test('18. Home Feed posts and comments render human-readable local timestamps via formatDateTime', () => {
+  const campusFeed = readSource('src/components/CampusFeed.jsx');
+  const interactions = readSource('src/components/AlumniPostInteractions.jsx');
+
+  assert.ok(campusFeed.includes('formatDateTime(item.date)'));
+  assert.ok(campusFeed.includes('<time className="feed-date" dateTime={item.date || undefined}>'));
+  assert.ok(interactions.includes('formatDateTime(cmt.createdAt)'));
+  assert.ok(interactions.includes('<time className="alumni-comment-date" dateTime={cmt.createdAt || undefined}>'));
+});

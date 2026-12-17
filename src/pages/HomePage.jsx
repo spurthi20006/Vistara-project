@@ -1,14 +1,10 @@
-import { Link } from 'react-router-dom';
 import { PageMeta } from '../components/PageMeta';
 import { TypewriterText } from '../components/TypewriterText';
 import { CampusFeed } from '../components/CampusFeed';
-import { useAppData } from '../context/AppDataContext';
 import { UNIVERSITY_CONTACT } from '../data/mockData';
 import './HomePage.css';
 
 export function HomePage() {
-  const { currentUser } = useAppData();
-
   return (
     <div>
       <PageMeta
@@ -47,30 +43,6 @@ export function HomePage() {
 
       {/* Live Campus Feed Section */}
       <CampusFeed />
-
-      {/* Campus Coordinator Desk / Contact Help Band */}
-      <section className="page-section home-cta-band" aria-labelledby="campus-help-heading">
-        <div className="container home-cta-card">
-          <div>
-            <h2 id="campus-help-heading">Questions for the Campus Coordinator Desk?</h2>
-            <p>
-              Reach our student innovation office directly at{' '}
-              <a href={UNIVERSITY_CONTACT.phoneHref}>{UNIVERSITY_CONTACT.phoneDisplay}</a> or email{' '}
-              <a href={`mailto:${UNIVERSITY_CONTACT.email}`}>{UNIVERSITY_CONTACT.email}</a>.
-            </p>
-          </div>
-          <div className="home-cta-actions">
-            <Link to="/questions" className="btn btn-primary">
-              Ask in Q&amp;A Forum
-            </Link>
-            {currentUser?.role === 'student' && (
-              <Link to="/hackathons" className="btn btn-outline">
-                Explore Hackathons
-              </Link>
-            )}
-          </div>
-        </div>
-      </section>
     </div>
   );
 }

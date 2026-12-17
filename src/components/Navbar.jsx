@@ -127,7 +127,6 @@ export function Navbar() {
     .join('');
 
   const handleLogout = async () => {
-    const wasAdmin = currentUser?.role === 'admin';
     await logout();
     setUserMenuOpen(false);
     closeMobileMenu();
@@ -136,7 +135,7 @@ export function Navbar() {
       title: 'Logged out',
       message: 'Please sign in to continue.',
     });
-    navigate(wasAdmin ? '/admin/login' : '/login');
+    navigate('/login');
   };
 
   return (

@@ -2,6 +2,8 @@ package com.vistara.question;
 
 import com.vistara.common.exception.ForbiddenException;
 import com.vistara.common.exception.ResourceNotFoundException;
+import com.vistara.notification.NotificationService;
+import com.vistara.notification.NotificationType;
 import com.vistara.question.dto.QuestionDtos;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -31,6 +33,7 @@ public class QuestionService {
     private final QuestionAnswerRepository answerRepository;
     private final QuestionUpvoteRepository upvoteRepository;
     private final AppUserRepository appUserRepository;
+    private final NotificationService notificationService;
     private final Clock questionClock;
 
     static final Duration AUTHOR_EDIT_WINDOW = Duration.ofMinutes(5);
@@ -162,6 +165,18 @@ public class QuestionService {
         answer.setBody(req.body().trim());
         answer.setStatus(QuestionStatus.PUBLISHED);
         QuestionAnswer saved = answerRepository.save(answer);
+        UUID authorId = question.getAuthorUser().getId();
+        if (!authorId.equals(actorUserId)) {
+            notificationService.notifyUser(
+                    authorId,
+                    NotificationType.ENGAGEMENT.name(),
+                    truncateTitle("New answer on \"" + question.getTitle() + "\""),
+                    actor.getFullName() + " answered your question.",
+                    actorUserId,
+                    null,
+                    "/questions?questionId=" + question.getId()
+            );
+        }
         return toAnswerDto(saved, actorUserId);
     }
 
@@ -195,9 +210,31 @@ public class QuestionService {
         } else {
             upvoteRepository.save(new QuestionUpvote(question, actor));
             upvoted = true;
+            UUID authorId = question.getAuthorUser().getId();
+            String targetUrl = "/questions?questionId=" + question.getId();
+            if (!authorId.equals(actorUserId)
+                    && !notificationService.existsForRecipientAndActorAndTarget(
+                            authorId, List.of(NotificationType.ENGAGEMENT.name()), actorUserId, targetUrl)) {
+                notificationService.notifyUser(
+                        authorId,
+                        NotificationType.ENGAGEMENT.name(),
+                        truncateTitle("New upvote on \"" + question.getTitle() + "\""),
+                        actor.getFullName() + " upvoted your question.",
+                        actorUserId,
+                        null,
+                        targetUrl
+                );
+            }
         }
         long count = upvoteRepository.countByIdQuestionId(questionId);
         return new QuestionDtos.UpvoteResponse(questionId, upvoted, count);
+    }
+
+    private static String truncateTitle(String value) {
+        if (value == null || value.length() <= 180) {
+            return value;
+        }
+        return value.substring(0, 177) + "...";
     }
 
     private QuestionDtos.QuestionResponse toResponse(Question question, UUID viewerUserId) {

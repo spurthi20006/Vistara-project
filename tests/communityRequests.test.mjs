@@ -213,3 +213,19 @@ test('Community features use backend services and avoid seeded dashboard and Bas
   assert.ok(appData.includes("removeItem('vistara-community-requests-v1')"));
   assert.ok(appData.includes("removeItem('vistara-community-credentials-v1')"));
 });
+
+test('Admin Community Requests table wrapper enables horizontal scrolling so Actions stay accessible', () => {
+  const css = readSource('src/components/admin/UserManagementPanel.css');
+  const panel = readSource('src/components/admin/CommunityRequestsPanel.jsx');
+
+  const wrapMatch = css.match(/\.um-table-wrap\s*\{([^}]*)\}/);
+  assert.ok(wrapMatch, '.um-table-wrap rule must exist');
+  assert.match(wrapMatch[1], /overflow-x:\s*auto/);
+  assert.match(wrapMatch[1], /-webkit-overflow-scrolling:\s*touch/);
+
+  assert.ok(panel.includes('className="um-table-wrap"'));
+  assert.ok(panel.includes('>Actions</th>'));
+  assert.ok(panel.includes('View Details'));
+  assert.ok(panel.includes('Approve'));
+  assert.ok(panel.includes('Reject'));
+});

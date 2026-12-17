@@ -1,11 +1,14 @@
 package com.vistara.phase4;
 
 import com.vistara.admin.AdminAuditController;
+import com.vistara.admin.AdminDashboardController;
+import com.vistara.admin.AdminDashboardService;
 import com.vistara.admin.AdminUserController;
 import com.vistara.admin.AdminUserService;
 import com.vistara.admin.AdminVerificationController;
 import com.vistara.admin.AdminVerificationService;
 import com.vistara.admin.AuditLogService;
+import com.vistara.admin.dto.AdminDashboardOverviewResponse;
 import com.vistara.admin.dto.AdminUserStatsResponse;
 import com.vistara.admin.dto.AdminUsersListResponse;
 import com.vistara.admin.dto.StudentVerificationItemResponse;
@@ -49,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = {
+        AdminDashboardController.class,
         AdminUserController.class,
         AdminVerificationController.class,
         AdminAuditController.class
@@ -69,6 +73,7 @@ class Phase4AdminWebMvcTest {
 
     @MockitoBean private JwtDecoder jwtDecoder;
     @MockitoBean private AppUserRepository appUserRepository;
+    @MockitoBean private AdminDashboardService adminDashboardService;
     @MockitoBean private AdminUserService adminUserService;
     @MockitoBean private AdminVerificationService adminVerificationService;
     @MockitoBean private AuditLogService auditLogService;
@@ -80,6 +85,8 @@ class Phase4AdminWebMvcTest {
         mockActiveUser("community-jwt", UserRole.COMMUNITY);
 
         for (String token : List.of("student-jwt", "alumni-jwt", "community-jwt")) {
+            mockMvc.perform(get("/api/v1/admin/dashboard/overview").header("Authorization", "Bearer " + token))
+                    .andExpect(status().isForbidden());
             mockMvc.perform(get("/api/v1/admin/users").header("Authorization", "Bearer " + token))
                     .andExpect(status().isForbidden());
             mockMvc.perform(get("/api/v1/admin/student-verifications").header("Authorization", "Bearer " + token))
@@ -87,6 +94,39 @@ class Phase4AdminWebMvcTest {
             mockMvc.perform(get("/api/v1/admin/audit-logs").header("Authorization", "Bearer " + token))
                     .andExpect(status().isForbidden());
         }
+        mockMvc.perform(get("/api/v1/admin/dashboard/overview"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void adminCanFetchDashboardOverview() throws Exception {
+        mockActiveUser("admin-jwt", UserRole.ADMIN);
+        when(adminDashboardService.getOverview()).thenReturn(new AdminDashboardOverviewResponse(
+                new AdminDashboardOverviewResponse.UserStats(
+                        10, 9, 8, 1, 1,
+                        new AdminDashboardOverviewResponse.RoleCounts(5, 2, 1, 1)
+                ),
+                new AdminDashboardOverviewResponse.VerificationStats(
+                        new AdminDashboardOverviewResponse.StudentVerificationCounts(5, 3, 2),
+                        new AdminDashboardOverviewResponse.AlumniVerificationCounts(2, 1, 1, 0)
+                ),
+                new AdminDashboardOverviewResponse.CommunityStats(
+                        1, 1,
+                        new AdminDashboardOverviewResponse.CommunityRequestCounts(2, 1, 0)
+                ),
+                new AdminDashboardOverviewResponse.ActivityStats(4, 3, 6, 2, 7),
+                List.of()
+        ));
+
+        mockMvc.perform(get("/api/v1/admin/dashboard/overview").header("Authorization", "Bearer admin-jwt"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.users.totalRegistered").value(10))
+                .andExpect(jsonPath("$.users.active").value(8))
+                .andExpect(jsonPath("$.verifications.students.unverified").value(2))
+                .andExpect(jsonPath("$.verifications.alumni.pending").value(1))
+                .andExpect(jsonPath("$.communities.requests.pending").value(2))
+                .andExpect(jsonPath("$.activity.publishedPosts").value(4))
+                .andExpect(jsonPath("$.recentAuditLogs").isArray());
     }
 
     @Test

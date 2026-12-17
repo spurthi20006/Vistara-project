@@ -47,8 +47,14 @@ public class Project {
     @Column(name = "thumbnail_url")
     private String thumbnailUrl;
 
+    @Column(name = "thumbnail_storage_path")
+    private String thumbnailStoragePath;
+
     @Column(name = "video_url")
     private String videoUrl;
+
+    @Column(name = "video_storage_path")
+    private String videoStoragePath;
 
     @Column(nullable = false, length = 400)
     private String summary;

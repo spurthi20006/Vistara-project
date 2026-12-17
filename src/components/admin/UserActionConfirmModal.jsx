@@ -41,6 +41,10 @@ export function UserActionConfirmModal({
       setError('Enter a suspension reason (at least 5 characters).');
       return;
     }
+    if (isDelete && trimmed.length < 5) {
+      setError('Enter a deletion reason (at least 5 characters).');
+      return;
+    }
     onConfirm(trimmed);
   };
 
@@ -136,7 +140,9 @@ export function UserActionConfirmModal({
                   ) : isReactivate ? (
                     'Reactivation Note (Optional)'
                   ) : (
-                    'Deactivation Reason (Optional)'
+                    <>
+                      Deletion Reason <span className="field-required">*</span>
+                    </>
                   )}
                 </label>
                 <textarea
@@ -151,18 +157,13 @@ export function UserActionConfirmModal({
                   placeholder={
                     isSuspend
                       ? 'Provide the policy or administrative reason for suspending this account...'
+                      : isDelete
+                      ? 'Provide the administrative reason for deactivating this account...'
                       : 'Optional note recorded in administrative activity history...'
                   }
                 />
                 {error && <span className="field-error">{error}</span>}
               </div>
-
-              {(isSuspend || isDelete) && (
-                <p className="um-user-submeta" style={{ margin: 0 }}>
-                  Frontend-only notice: Local browser status updates do not enforce server-side API
-                  authorization until the Spring Boot backend is integrated.
-                </p>
-              )}
             </>
           )}
 

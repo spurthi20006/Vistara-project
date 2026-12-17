@@ -25,6 +25,7 @@ export async function subscribeToUserInbox({
   accessToken,
   userId,
   onConversationCreated,
+  onMessageReceived,
   onStatus,
 }) {
   if (!client || !accessToken || !userId) {
@@ -35,6 +36,9 @@ export async function subscribeToUserInbox({
   const channel = client
     .channel(`user:${userId}`, { config: { private: true } })
     .on('broadcast', { event: 'conversation_created' }, onConversationCreated)
+    .on('broadcast', { event: 'message_received' }, (payload) => {
+      onMessageReceived?.(payload?.payload ?? payload);
+    })
     .subscribe(onStatus);
 
   return () => client.removeChannel(channel);

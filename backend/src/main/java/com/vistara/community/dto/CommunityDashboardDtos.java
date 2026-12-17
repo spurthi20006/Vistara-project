@@ -55,7 +55,9 @@ public final class CommunityDashboardDtos {
             @Size(max = 2000) String purpose,
             @Size(max = 2000) String proposedActivities,
             String logoUrl,
+            String logoStoragePath,
             String bannerUrl,
+            String bannerStoragePath,
             List<String> tags
     ) {
     }

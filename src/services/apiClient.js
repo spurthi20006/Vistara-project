@@ -9,13 +9,14 @@ function getViteEnv() {
 }
 
 export class ApiError extends Error {
-  constructor({ status = 0, code = 'API_ERROR', message = 'Request failed.', fieldErrors = null, path = '' }) {
+  constructor({ status = 0, code = 'API_ERROR', message = 'Request failed.', fieldErrors = null, path = '', reason = null }) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.fieldErrors = fieldErrors;
     this.path = path;
+    this.reason = reason;
   }
 }
 
@@ -179,6 +180,7 @@ export async function apiRequest(
       message,
       fieldErrors: errPayload.fieldErrors || null,
       path: errPayload.path || path,
+      reason: errPayload.reason || null,
     });
   }
 

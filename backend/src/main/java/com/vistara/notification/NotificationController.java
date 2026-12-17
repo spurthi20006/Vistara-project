@@ -2,6 +2,7 @@ package com.vistara.notification;
 
 import com.vistara.notification.dto.NotificationDto;
 import com.vistara.notification.dto.NotificationListResponse;
+import com.vistara.notification.dto.UnreadCountResponse;
 import com.vistara.security.VistaraUserPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -9,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -35,9 +37,22 @@ public class NotificationController {
     public ResponseEntity<NotificationListResponse> listNotifications(
             @AuthenticationPrincipal VistaraUserPrincipal principal,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "false") boolean unreadOnly,
+            @RequestParam(required = false) String type
     ) {
-        return ResponseEntity.ok(notificationService.listForUser(principal.appUserId(), page, size));
+        if (!unreadOnly && !StringUtils.hasText(type)) {
+            return ResponseEntity.ok(notificationService.listForUser(principal.appUserId(), page, size));
+        }
+        return ResponseEntity.ok(notificationService.listForUser(principal.appUserId(), page, size, unreadOnly, type));
+    }
+
+    @GetMapping("/unread-count")
+    @Operation(summary = "Get unread notification count for authenticated user")
+    public ResponseEntity<UnreadCountResponse> getUnreadCount(
+            @AuthenticationPrincipal VistaraUserPrincipal principal
+    ) {
+        return ResponseEntity.ok(notificationService.getUnreadCount(principal.appUserId()));
     }
 
     @PatchMapping("/{id}/read")

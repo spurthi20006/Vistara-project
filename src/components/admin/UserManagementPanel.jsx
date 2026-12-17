@@ -1,14 +1,12 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useAppData } from '../../context/AppDataContext';
 import { useToast } from '../../hooks/useToast';
+import { adminService } from '../../services/adminService.js';
 import { CAMPUS_BRANCHES, TOTAL_CAMPUS_BRANCHES } from '../../data/mockData';
 import { formatLastUpdated } from '../../utils/dateFormat';
 import {
   ACCOUNT_STATUS,
-  checkAdminAccountGuard,
-  computeUserManagementStats,
   filterAndSortUsers,
-  paginateUsers,
 } from '../../utils/userManagement';
 import { UserFormModal } from './UserFormModal';
 import { UserDetailModal } from './UserDetailModal';
@@ -55,20 +53,31 @@ function renderGraduationCell(user) {
   );
 }
 
+function computeActionGuard({ targetUser, currentUser, stats, actionLabel }) {
+  if (!targetUser) return { allowed: true, reason: '' };
+  if (currentUser?.id && targetUser.id === currentUser.id) {
+    return {
+      allowed: false,
+      reason: `You cannot ${actionLabel} your own currently signed-in administrator account.`,
+    };
+  }
+  if (
+    targetUser.role === 'admin' &&
+    targetUser.accountStatus === ACCOUNT_STATUS.ACTIVE &&
+    Number(stats?.admins) <= 1
+  ) {
+    return {
+      allowed: false,
+      reason: `Cannot ${actionLabel} the last active administrator account.`,
+    };
+  }
+  return { allowed: true, reason: '' };
+}
+
 export function UserManagementPanel() {
-  const {
-    currentUser,
-    adminUsers,
-    adminActivityLogs,
-    adminCreateUser,
-    adminUpdateUser,
-    adminSuspendUser,
-    adminReactivateUser,
-    adminSoftDeleteUser,
-  } = useAppData();
+  const { currentUser } = useAppData();
   const { showToast } = useToast();
 
-  // Search, Filters, Sorting & Pagination state
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [branchFilter, setBranchFilter] = useState('All');
@@ -77,47 +86,108 @@ export function UserManagementPanel() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(8);
 
-  // Modal state
+  const [usersPage, setUsersPage] = useState({
+    content: [],
+    page: 0,
+    size: 8,
+    totalElements: 0,
+    totalPages: 0,
+    stats: {
+      totalUsers: 0,
+      activeUsers: 0,
+      suspendedUsers: 0,
+      students: 0,
+      alumni: 0,
+      communities: 0,
+      admins: 0,
+    },
+  });
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [isMutating, setIsMutating] = useState(false);
+
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
-  const [viewingUserId, setViewingUserId] = useState('');
-  const [pendingAction, setPendingAction] = useState(null); // { type: 'suspend' | 'reactivate' | 'delete', user }
+  const [viewingUser, setViewingUser] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [sessionLogs, setSessionLogs] = useState([]);
   const [showActivityFeed, setShowActivityFeed] = useState(false);
+  const requestIdRef = useRef(0);
 
-  const stats = useMemo(() => computeUserManagementStats(adminUsers), [adminUsers]);
-
-  const filteredUsers = useMemo(
-    () =>
-      filterAndSortUsers(adminUsers, {
-        searchTerm,
-        roleFilter,
-        branchFilter,
-        statusFilter,
-        sortBy,
-      }),
-    [adminUsers, searchTerm, roleFilter, branchFilter, statusFilter, sortBy]
+  const recordSessionLog = useCallback(
+    (actionType, targetUser, reason = '', details = '') => {
+      const entry = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        actionType,
+        timestamp: new Date().toISOString(),
+        adminName: currentUser?.name || 'Administrator',
+        adminEmail: currentUser?.email || '',
+        targetId: targetUser?.id || '',
+        targetName: targetUser?.name || 'User',
+        targetRole: targetUser?.roleDisplay || String(targetUser?.role || '').toUpperCase(),
+        reason: String(reason || '').trim(),
+        details: String(details || '').trim(),
+      };
+      setSessionLogs((prev) => [entry, ...prev].slice(0, 50));
+    },
+    [currentUser?.email, currentUser?.name]
   );
 
-  // Reset pagination to page 1 when search, filters, sorting, or page size change
+  const loadUsers = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    setIsLoading(true);
+    setError('');
+    try {
+      const response = await adminService.listUsers({
+        search: searchTerm.trim() || undefined,
+        role: roleFilter === 'ALL' ? undefined : roleFilter,
+        status: statusFilter === 'ALL' ? undefined : statusFilter,
+        includeDeleted: false,
+        page: page - 1,
+        size: pageSize,
+      });
+      if (requestId !== requestIdRef.current) return;
+      setUsersPage(response);
+    } catch (loadError) {
+      if (requestId === requestIdRef.current) {
+        setError(loadError?.message || 'Unable to load user accounts.');
+      }
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setIsLoading(false);
+      }
+    }
+  }, [page, pageSize, roleFilter, searchTerm, statusFilter]);
+
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, roleFilter, branchFilter, statusFilter, sortBy, pageSize]);
-
-  const pagination = useMemo(
-    () => paginateUsers(filteredUsers, page, pageSize),
-    [filteredUsers, page, pageSize]
-  );
+  }, [searchTerm, roleFilter, statusFilter, pageSize]);
 
   useEffect(() => {
-    if (page !== pagination.currentPage) {
-      setPage(pagination.currentPage);
-    }
-  }, [page, pagination.currentPage]);
+    const timer = window.setTimeout(() => {
+      void loadUsers();
+    }, searchTerm.trim() ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadUsers, searchTerm]);
 
-  const viewingUser = useMemo(
-    () => adminUsers.find((u) => u.id === viewingUserId) || null,
-    [adminUsers, viewingUserId]
+  const stats = usersPage.stats;
+  const visibleUsers = useMemo(
+    () =>
+      filterAndSortUsers(usersPage.content || [], {
+        searchTerm: '',
+        roleFilter: 'ALL',
+        branchFilter,
+        statusFilter: 'ALL',
+        sortBy,
+      }),
+    [branchFilter, sortBy, usersPage.content]
   );
+
+  const totalPages = Math.max(1, Number(usersPage.totalPages) || 1);
+  const currentPage = (Number(usersPage.page) || 0) + 1;
+  const totalItems = Number(usersPage.totalElements) || 0;
+  const startIndex = totalItems ? (currentPage - 1) * pageSize : 0;
+  const endIndex = Math.min(startIndex + visibleUsers.length, totalItems);
 
   const hasActiveFilters =
     searchTerm.trim() !== '' ||
@@ -134,51 +204,98 @@ export function UserManagementPanel() {
     setPage(1);
   };
 
+  const handleOpenView = async (user) => {
+    setViewingUser(user);
+    try {
+      const detail = await adminService.getUserDetail(user.id);
+      setViewingUser(detail);
+    } catch (detailError) {
+      showToast({
+        type: 'error',
+        title: 'Unable to load full user details',
+        message: detailError?.message || 'Please try again.',
+      });
+    }
+  };
+
+  const handleOpenEdit = async (user) => {
+    setEditingUser(user);
+    try {
+      const detail = await adminService.getUserDetail(user.id);
+      setEditingUser(detail);
+    } catch (detailError) {
+      showToast({
+        type: 'error',
+        title: 'Unable to load full user details',
+        message: detailError?.message || 'Please try again.',
+      });
+    }
+  };
+
   const handleCreateUserSubmit = async (formData) => {
-    const created = await adminCreateUser(formData);
+    const created = await adminService.createUser(formData);
+    recordSessionLog('USER_CREATED', created, '', `Created ${created.roleDisplay} account.`);
     showToast({
       type: 'success',
       title: 'User account created',
       message: `${created.name} (${created.roleDisplay}) added to Vistara.`,
     });
+    await loadUsers();
   };
 
   const handleEditUserSubmit = async (formData, { isRoleChanging }) => {
     if (!editingUser) return;
-    const updated = await adminUpdateUser(editingUser.id, formData);
+    const updated = await adminService.updateUser(editingUser.id, formData);
+    recordSessionLog(
+      isRoleChanging ? 'USER_ROLE_MIGRATED' : 'USER_UPDATED',
+      updated,
+      formData.roleChangeReason || '',
+      isRoleChanging ? `Updated role to ${updated.roleDisplay}.` : 'Updated user details.'
+    );
     showToast({
       type: 'success',
       title: isRoleChanging ? 'Account updated & role changed' : 'Account updated',
       message: `Saved changes for ${updated.name} (${updated.roleDisplay}).`,
     });
+    await loadUsers();
   };
 
   const handleOpenAction = (type, user) => {
     setPendingAction({ type, user });
   };
 
-  const handleConfirmAction = (reason) => {
-    if (!pendingAction?.user) return;
+  const handleConfirmAction = async (reason) => {
+    if (!pendingAction?.user || isMutating) return;
     const { type, user } = pendingAction;
+    setIsMutating(true);
     try {
       if (type === 'suspend') {
-        adminSuspendUser(user.id, reason);
+        const updated = await adminService.updateUserStatus(user.id, {
+          accountStatus: ACCOUNT_STATUS.SUSPENDED,
+          reason,
+        });
+        recordSessionLog('USER_SUSPENDED', updated, reason, 'Suspended account.');
         showToast({
           type: 'info',
           title: 'Account suspended',
-          message: `${user.name} (${user.roleDisplay}) has been marked SUSPENDED.`,
+          message: `${updated.name} (${updated.roleDisplay}) has been marked SUSPENDED.`,
         });
       } else if (type === 'reactivate') {
-        adminReactivateUser(user.id, reason);
+        const updated = await adminService.updateUserStatus(user.id, {
+          accountStatus: ACCOUNT_STATUS.ACTIVE,
+          reason,
+        });
+        recordSessionLog('USER_REACTIVATED', updated, reason, 'Reactivated account.');
         showToast({
           type: 'success',
           title: 'Account reactivated',
-          message: `${user.name} (${user.roleDisplay}) is now ACTIVE.`,
+          message: `${updated.name} (${updated.roleDisplay}) is now ACTIVE.`,
         });
       } else if (type === 'delete') {
-        adminSoftDeleteUser(user.id, reason);
-        if (viewingUserId === user.id) {
-          setViewingUserId('');
+        await adminService.softDeleteUser(user.id, reason);
+        recordSessionLog('USER_SOFT_DELETED', user, reason, 'Soft-deleted account.');
+        if (viewingUser?.id === user.id) {
+          setViewingUser(null);
         }
         showToast({
           type: 'info',
@@ -187,31 +304,34 @@ export function UserManagementPanel() {
         });
       }
       setPendingAction(null);
+      await loadUsers();
     } catch (err) {
       showToast({
         type: 'error',
         title: 'Action prevented',
         message: err?.message || 'Unable to complete administrative action.',
       });
+    } finally {
+      setIsMutating(false);
     }
   };
 
   const pendingGuard = pendingAction?.user
     ? pendingAction.type === 'reactivate'
       ? { allowed: true, reason: '' }
-      : checkAdminAccountGuard({
+      : computeActionGuard({
           targetUser: pendingAction.user,
           currentUser,
-          allUsers: adminUsers,
+          stats,
           actionLabel: pendingAction.type === 'suspend' ? 'suspend' : 'deactivate',
         })
     : { allowed: true, reason: '' };
 
   const viewingGuard = viewingUser
-    ? checkAdminAccountGuard({
+    ? computeActionGuard({
         targetUser: viewingUser,
         currentUser,
-        allUsers: adminUsers,
+        stats,
         actionLabel: 'suspend or deactivate',
       })
     : { allowed: true, reason: '' };
@@ -230,16 +350,16 @@ export function UserManagementPanel() {
             type="button"
             className="btn btn-primary"
             onClick={() => setIsAddOpen(true)}
+            disabled={isMutating}
           >
             + Add User
           </button>
         </div>
 
-        {/* 6 Live KPI Statistics */}
         <div className="um-stats-grid" aria-label="User management statistics">
           <div className="um-stat-card">
             <span className="um-stat-label">Total Users</span>
-            <span className="um-stat-value">{stats.total}</span>
+            <span className="um-stat-value">{stats.totalUsers}</span>
             <span className="um-stat-foot">Active &amp; suspended</span>
           </div>
           <div className="um-stat-card">
@@ -262,15 +382,14 @@ export function UserManagementPanel() {
             <span className="um-stat-value">{stats.admins}</span>
             <span className="um-stat-foot">ADMIN role</span>
           </div>
-          <div className={`um-stat-card ${stats.suspended > 0 ? 'is-warning' : ''}`}>
+          <div className={`um-stat-card ${stats.suspendedUsers > 0 ? 'is-warning' : ''}`}>
             <span className="um-stat-label">Suspended Accounts</span>
-            <span className="um-stat-value">{stats.suspended}</span>
+            <span className="um-stat-value">{stats.suspendedUsers}</span>
             <span className="um-stat-foot">Temporarily restricted</span>
           </div>
         </div>
       </article>
 
-      {/* Search, Filters & Sorting */}
       <article className="card um-controls-card" aria-label="Search and filter users">
         <div className="um-controls-grid">
           <div className="um-control-field">
@@ -360,9 +479,9 @@ export function UserManagementPanel() {
 
         <div className="um-controls-meta">
           <span>
-            {pagination.totalItems === 0
+            {totalItems === 0
               ? '0 matching accounts'
-              : `Showing ${pagination.startIndex + 1}–${pagination.endIndex} of ${pagination.totalItems} accounts`}
+              : `Showing ${startIndex + 1}–${endIndex} of ${totalItems} accounts`}
           </span>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
@@ -399,13 +518,24 @@ export function UserManagementPanel() {
         </div>
       </article>
 
-      {/* Structured Responsive User Listing Table */}
       <article className="card um-table-card">
-        {pagination.items.length === 0 ? (
+        {error ? (
+          <div className="um-empty-state" role="alert">
+            <h3>Unable to load users</h3>
+            <p>{error}</p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void loadUsers()}>
+              Retry
+            </button>
+          </div>
+        ) : isLoading ? (
           <div className="um-empty-state" role="status">
-            <h3>{adminUsers.length === 0 ? 'No users found in Vistara' : 'No users match your filters'}</h3>
+            <p>Loading user accounts…</p>
+          </div>
+        ) : visibleUsers.length === 0 ? (
+          <div className="um-empty-state" role="status">
+            <h3>{totalItems === 0 ? 'No users found in Vistara' : 'No users match your filters'}</h3>
             <p>
-              {adminUsers.length === 0
+              {totalItems === 0
                 ? 'Start by creating a Student, Alumni, Community, or Administrator account.'
                 : 'Try adjusting your search query, role filter, branch selection, or account status.'}
             </p>
@@ -437,12 +567,12 @@ export function UserManagementPanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {pagination.items.map((user) => {
+                  {visibleUsers.map((user) => {
                     const isSuspended = user.accountStatus === ACCOUNT_STATUS.SUSPENDED;
-                    const rowGuard = checkAdminAccountGuard({
+                    const rowGuard = computeActionGuard({
                       targetUser: user,
                       currentUser,
-                      allUsers: adminUsers,
+                      stats,
                       actionLabel: 'suspend or deactivate',
                     });
 
@@ -456,15 +586,6 @@ export function UserManagementPanel() {
                                 <span className="um-user-submeta"> (You)</span>
                               )}
                             </span>
-                            {user.role === 'alumni' && user.company && (
-                              <span className="um-user-submeta">
-                                {user.jobRole ? `${user.jobRole} · ` : ''}
-                                {user.company}
-                              </span>
-                            )}
-                            {user.role === 'community' && user.category && (
-                              <span className="um-user-submeta">{user.category}</span>
-                            )}
                             {user.role === 'student' && user.usn && (
                               <span className="um-user-submeta">USN: {user.usn}</span>
                             )}
@@ -514,7 +635,7 @@ export function UserManagementPanel() {
                             <button
                               type="button"
                               className="btn btn-outline um-action-btn"
-                              onClick={() => setViewingUserId(user.id)}
+                              onClick={() => void handleOpenView(user)}
                               aria-label={`View details for ${user.name}`}
                             >
                               View
@@ -522,7 +643,7 @@ export function UserManagementPanel() {
                             <button
                               type="button"
                               className="btn btn-secondary um-action-btn"
-                              onClick={() => setEditingUser(user)}
+                              onClick={() => void handleOpenEdit(user)}
                               aria-label={`Edit ${user.name}`}
                             >
                               Edit
@@ -531,6 +652,7 @@ export function UserManagementPanel() {
                               <button
                                 type="button"
                                 className="btn btn-primary um-action-btn"
+                                disabled={isMutating}
                                 onClick={() => handleOpenAction('reactivate', user)}
                                 aria-label={`Reactivate ${user.name}`}
                               >
@@ -541,7 +663,7 @@ export function UserManagementPanel() {
                                 type="button"
                                 className="btn btn-outline um-action-btn"
                                 onClick={() => handleOpenAction('suspend', user)}
-                                disabled={!rowGuard.allowed}
+                                disabled={isMutating || !rowGuard.allowed}
                                 title={!rowGuard.allowed ? rowGuard.reason : undefined}
                                 aria-label={`Suspend ${user.name}`}
                               >
@@ -552,7 +674,7 @@ export function UserManagementPanel() {
                               type="button"
                               className="btn btn-danger um-action-btn"
                               onClick={() => handleOpenAction('delete', user)}
-                              disabled={!rowGuard.allowed}
+                              disabled={isMutating || !rowGuard.allowed}
                               title={!rowGuard.allowed ? rowGuard.reason : undefined}
                               aria-label={`Delete ${user.name}`}
                             >
@@ -567,11 +689,9 @@ export function UserManagementPanel() {
               </table>
             </div>
 
-            {/* Pagination Footer */}
             <div className="um-pagination-bar">
               <span className="um-activity-meta">
-                Page {pagination.currentPage} of {pagination.totalPages} ({pagination.totalItems}{' '}
-                total)
+                Page {currentPage} of {totalPages} ({totalItems} total)
               </span>
 
               <div className="um-pagination-controls" role="navigation" aria-label="User pagination">
@@ -579,17 +699,17 @@ export function UserManagementPanel() {
                   type="button"
                   className="um-page-btn"
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={pagination.currentPage <= 1}
+                  disabled={currentPage <= 1 || isLoading}
                 >
                   &larr; Prev
                 </button>
 
-                {Array.from({ length: pagination.totalPages }, (_, idx) => idx + 1).map((pg) => (
+                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pg) => (
                   <button
                     key={pg}
                     type="button"
-                    className={`um-page-btn ${pg === pagination.currentPage ? 'is-current' : ''}`}
-                    aria-current={pg === pagination.currentPage ? 'page' : undefined}
+                    className={`um-page-btn ${pg === currentPage ? 'is-current' : ''}`}
+                    aria-current={pg === currentPage ? 'page' : undefined}
                     onClick={() => setPage(pg)}
                   >
                     {pg}
@@ -599,8 +719,8 @@ export function UserManagementPanel() {
                 <button
                   type="button"
                   className="um-page-btn"
-                  onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
-                  disabled={pagination.currentPage >= pagination.totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage >= totalPages || isLoading}
                 >
                   Next &rarr;
                 </button>
@@ -610,16 +730,14 @@ export function UserManagementPanel() {
         )}
       </article>
 
-      {/* Provisional User Management Activity Log */}
       <article className="card adash-panel">
         <div className="um-header-bar">
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem' }}>
-              Recent User Management Activity ({adminActivityLogs.length})
+              Session User Management Activity ({sessionLogs.length})
             </h3>
             <p className="um-user-submeta" style={{ margin: '0.2rem 0 0' }}>
-              Provisional browser-local log (<code>vistara-admin-activity-v1</code>). Tamper-proof
-              persistent auditing requires the future Spring Boot backend.
+              Recent actions performed in this session (persisted on backend audit logs).
             </p>
           </div>
           <button
@@ -633,15 +751,13 @@ export function UserManagementPanel() {
 
         {showActivityFeed && (
           <>
-            {adminActivityLogs.length === 0 ? (
+            {sessionLogs.length === 0 ? (
               <p className="card-muted" style={{ margin: 0 }}>
-                No administrative actions recorded in this browser yet. Actions such as user
-                creation, updates, role changes, suspensions, reactivations, and soft deletions will
-                appear here.
+                No administrative actions performed in this session yet.
               </p>
             ) : (
               <div className="um-activity-list">
-                {adminActivityLogs.slice(0, 12).map((entry) => (
+                {sessionLogs.slice(0, 12).map((entry) => (
                   <div key={entry.id} className="um-activity-item">
                     <div className="um-activity-top">
                       <span>
@@ -660,10 +776,6 @@ export function UserManagementPanel() {
                     {entry.reason && (
                       <span className="um-activity-meta">Reason: {entry.reason}</span>
                     )}
-                    <span className="um-activity-meta">
-                      Administrator: {entry.adminName}
-                      {entry.adminEmail ? ` (${entry.adminEmail})` : ''}
-                    </span>
                   </div>
                 ))}
               </div>
@@ -672,36 +784,33 @@ export function UserManagementPanel() {
         )}
       </article>
 
-      {/* Add User Modal */}
       <UserFormModal
         isOpen={isAddOpen}
         mode="create"
         currentUser={currentUser}
-        existingUsers={adminUsers}
+        existingUsers={usersPage.content}
         onSubmit={handleCreateUserSubmit}
         onClose={() => setIsAddOpen(false)}
       />
 
-      {/* Edit User Modal */}
       <UserFormModal
         isOpen={Boolean(editingUser)}
         mode="edit"
         targetUser={editingUser}
         currentUser={currentUser}
-        existingUsers={adminUsers}
+        existingUsers={usersPage.content}
         onSubmit={handleEditUserSubmit}
         onClose={() => setEditingUser(null)}
       />
 
-      {/* View User Details Modal */}
       <UserDetailModal
         isOpen={Boolean(viewingUser)}
         user={viewingUser}
-        activityLogs={adminActivityLogs}
-        onClose={() => setViewingUserId('')}
+        activityLogs={sessionLogs}
+        onClose={() => setViewingUser(null)}
         onEdit={(u) => {
-          setViewingUserId('');
-          setEditingUser(u);
+          setViewingUser(null);
+          void handleOpenEdit(u);
         }}
         onSuspendOrReactivate={(u) => {
           const isSuspended = u.accountStatus === ACCOUNT_STATUS.SUSPENDED;
@@ -712,7 +821,6 @@ export function UserManagementPanel() {
         dangerDisabledReason={viewingGuard.reason}
       />
 
-      {/* Suspend / Reactivate / Soft Delete Confirmation Modal */}
       <UserActionConfirmModal
         isOpen={Boolean(pendingAction)}
         actionType={pendingAction?.type || 'suspend'}

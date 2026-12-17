@@ -27,6 +27,9 @@ public record StudentProfileDto(
         String portfolioUrl,
         String resumeUrl,
         String resumeFileName,
+        Long resumeSizeBytes,
+        boolean hasResume,
+        boolean allowAlumniResumeAccess,
         boolean lookingForTeam,
         String preferredTrack,
         LocalDate teammateDeadline,
@@ -38,6 +41,44 @@ public record StudentProfileDto(
         List<StudentExperienceDto> experiences,
         Instant updatedAt
 ) {
+    public StudentProfileDto(
+            UUID userId, String fullName, String email, String avatarUrl, String usn,
+            String branchCode, String branchName, String academicYear, Integer graduationYear,
+            String bio, List<String> skills, List<String> interests,
+            String linkedinUrl, String githubUrl, String portfolioUrl,
+            String resumeUrl, String resumeFileName, boolean lookingForTeam,
+            String preferredTrack, LocalDate teammateDeadline, String teammateNote,
+            TeammateVisibility teammateVisibility, List<String> teammateBranches,
+            StudentVerificationStatus verificationStatus,
+            List<StudentCertificateDto> certificates, List<StudentExperienceDto> experiences,
+            Instant updatedAt
+    ) {
+        this(userId, fullName, email, avatarUrl, usn, branchCode, branchName, academicYear,
+                graduationYear, bio, skills, interests, linkedinUrl, githubUrl, portfolioUrl,
+                resumeUrl, resumeFileName, null, resumeFileName != null && !resumeFileName.isBlank(), false,
+                lookingForTeam, preferredTrack, teammateDeadline, teammateNote,
+                teammateVisibility, teammateBranches, verificationStatus, certificates, experiences, updatedAt);
+    }
+
+    public StudentProfileDto(
+            UUID userId, String fullName, String email, String avatarUrl, String usn,
+            String branchCode, String branchName, String academicYear, Integer graduationYear,
+            String bio, List<String> skills, List<String> interests,
+            String linkedinUrl, String githubUrl, String portfolioUrl,
+            String resumeUrl, String resumeFileName, Long resumeSizeBytes, boolean hasResume,
+            boolean lookingForTeam, String preferredTrack, LocalDate teammateDeadline, String teammateNote,
+            TeammateVisibility teammateVisibility, List<String> teammateBranches,
+            StudentVerificationStatus verificationStatus,
+            List<StudentCertificateDto> certificates, List<StudentExperienceDto> experiences,
+            Instant updatedAt
+    ) {
+        this(userId, fullName, email, avatarUrl, usn, branchCode, branchName, academicYear,
+                graduationYear, bio, skills, interests, linkedinUrl, githubUrl, portfolioUrl,
+                resumeUrl, resumeFileName, resumeSizeBytes, hasResume, false,
+                lookingForTeam, preferredTrack, teammateDeadline, teammateNote,
+                teammateVisibility, teammateBranches, verificationStatus, certificates, experiences, updatedAt);
+    }
+
     public static StudentProfileDto from(
             StudentProfile profile,
             List<StudentCertificateDto> certificates,
@@ -62,6 +103,9 @@ public record StudentProfileDto(
                 profile.getPortfolioUrl(),
                 profile.getResumeUrl(),
                 profile.getResumeFileName(),
+                profile.getResumeSizeBytes(),
+                profile.getResumeStoragePath() != null && !profile.getResumeStoragePath().isBlank(),
+                profile.isAllowAlumniResumeAccess(),
                 includeTeammateDetails && profile.isLookingForTeam(),
                 includeTeammateDetails ? profile.getPreferredTrack() : null,
                 includeTeammateDetails ? profile.getTeammateDeadline() : null,

@@ -13,6 +13,12 @@ import {
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import { normalizeHttpUrl } from '../utils/professionalLinks';
+import {
+  STORAGE_LIMITS,
+  deleteStorageObject,
+  uploadStorageFile,
+  validateClientFile,
+} from '../services/storageService';
 import './ProjectsPage.css';
 
 const EMPTY_PROJECT_FORM = {
@@ -24,7 +30,10 @@ const EMPTY_PROJECT_FORM = {
   githubUrl: '',
   deploymentUrl: '',
   thumbnail: '',
+  thumbnailStoragePath: '',
   videoUrl: '',
+  videoStoragePath: '',
+  screenshots: [],
   alumniSupport: [],
 };
 
@@ -57,6 +66,10 @@ export function ProjectsPage() {
   const videoInputRef = useRef(null);
   const publishPanelRef = useRef(null);
 
+  useEffect(() => {
+    void refreshProjects();
+  }, [refreshProjects]);
+
   const fieldRefs = {
     title: useRef(null),
     domain: useRef(null),
@@ -78,7 +91,10 @@ export function ProjectsPage() {
       githubUrl: project.githubUrl || '',
       deploymentUrl: project.deploymentUrl || '',
       thumbnail: project.thumbnail || '',
+      thumbnailStoragePath: '',
       videoUrl: project.videoUrl || '',
+      videoStoragePath: '',
+      screenshots: Array.isArray(project.screenshots) ? project.screenshots : [],
       alumniSupport: Array.isArray(project.alumniSupport) ? project.alumniSupport : [],
     });
     setEditingProjectId(project.id);
@@ -113,6 +129,10 @@ export function ProjectsPage() {
     if (domainFilter === 'All') return projects;
     return projects.filter((p) => p.domain === domainFilter);
   }, [projects, domainFilter]);
+
+  const [mediaUploadState, setMediaUploadState] = useState({ inProgress: false, progress: 0, label: '', error: '' });
+  const [unsavedProjectPaths, setUnsavedProjectPaths] = useState([]);
+  const galleryInputRef = useRef(null);
 
   const validateForm = () => {
     const nextErrors = {};
@@ -249,6 +269,8 @@ export function ProjectsPage() {
         });
         setSubmitMode('edit');
         setSubmitSuccess(updated);
+        setUnsavedProjectPaths([]);
+        setMediaUploadState({ inProgress: false, progress: 0, label: '', error: '' });
         setEditingProjectId(null);
         setFormData(EMPTY_PROJECT_FORM);
         setDraftAlumniName('');
@@ -260,6 +282,10 @@ export function ProjectsPage() {
           message: `"${formData.title.trim()}" has been updated.`,
         });
       } catch (error) {
+        for (const p of unsavedProjectPaths) {
+          void deleteStorageObject('vistara-public', p);
+        }
+        setUnsavedProjectPaths([]);
         showToast({
           type: 'error',
           title: 'Unable to update project',
@@ -277,6 +303,8 @@ export function ProjectsPage() {
       });
       setSubmitMode('create');
       setSubmitSuccess(created);
+      setUnsavedProjectPaths([]);
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: '' });
       setFormData(EMPTY_PROJECT_FORM);
       setDraftAlumniName('');
       setDraftSupportRole('Mentored by');
@@ -287,6 +315,10 @@ export function ProjectsPage() {
         message: `"${created.title}" is now live in the campus showcase.`,
       });
     } catch (error) {
+      for (const p of unsavedProjectPaths) {
+        void deleteStorageObject('vistara-public', p);
+      }
+      setUnsavedProjectPaths([]);
       showToast({
         type: 'error',
         title: 'Unable to publish project',
@@ -295,44 +327,109 @@ export function ProjectsPage() {
     }
   };
 
-  const handleScreenshotUpload = (e) => {
+  const handleScreenshotUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast({ type: 'error', title: 'Invalid file', message: 'Please select an image file (PNG, JPG, etc.).' });
+    e.target.value = '';
+    if (!file || mediaUploadState.inProgress) return;
+    const errMsg = validateClientFile(file, 'PROJECT_THUMBNAIL');
+    if (errMsg) {
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: errMsg });
+      showToast({ type: 'error', title: 'Invalid thumbnail', message: errMsg });
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      showToast({ type: 'error', title: 'File too large', message: 'Screenshot must be under 5 MB.' });
-      return;
+    setMediaUploadState({ inProgress: true, progress: 0, label: 'Uploading thumbnail…', error: '' });
+    try {
+      const res = await uploadStorageFile('PROJECT_THUMBNAIL', file, {
+        onProgress: (pct) => setMediaUploadState((prev) => ({ ...prev, progress: pct })),
+      });
+      if (res.storagePath) {
+        setUnsavedProjectPaths((prev) => [...prev, res.storagePath]);
+      }
+      setFormData((prev) => ({
+        ...prev,
+        thumbnail: res.url,
+        thumbnailStoragePath: res.storagePath,
+      }));
+      setMediaUploadState({ inProgress: false, progress: 100, label: '', error: '' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload thumbnail.';
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: msg });
+      showToast({ type: 'error', title: 'Thumbnail upload failed', message: msg });
     }
-    const reader = new FileReader();
-    reader.onload = () => setFormData((prev) => ({ ...prev, thumbnail: reader.result }));
-    reader.readAsDataURL(file);
   };
 
-  const handleVideoUpload = (e) => {
+  const handleGalleryScreenshotsUpload = async (e) => {
+    const files = Array.from(e.target.files || []).filter(Boolean);
+    e.target.value = '';
+    if (files.length === 0 || mediaUploadState.inProgress) return;
+    for (const file of files) {
+      const errMsg = validateClientFile(file, 'PROJECT_SCREENSHOT');
+      if (errMsg) {
+        setMediaUploadState({ inProgress: false, progress: 0, label: '', error: errMsg });
+        showToast({ type: 'error', title: 'Invalid screenshot', message: errMsg });
+        return;
+      }
+    }
+    setMediaUploadState({ inProgress: true, progress: 0, label: `Uploading ${files.length} screenshot(s)…`, error: '' });
+    try {
+      const uploaded = [];
+      for (let i = 0; i < files.length; i += 1) {
+        const res = await uploadStorageFile('PROJECT_SCREENSHOT', files[i], {
+          onProgress: (pct) => {
+            const overall = Math.round(((i + pct / 100) / files.length) * 100);
+            setMediaUploadState((prev) => ({ ...prev, progress: overall }));
+          },
+        });
+        uploaded.push({
+          url: res.url,
+          storagePath: res.storagePath,
+          fileName: res.originalFileName || files[i].name,
+          mimeType: res.mimeType || files[i].type,
+          sizeBytes: res.sizeBytes ?? files[i].size,
+        });
+      }
+      setUnsavedProjectPaths((prev) => [...prev, ...uploaded.map((u) => u.storagePath).filter(Boolean)]);
+      setFormData((prev) => ({
+        ...prev,
+        screenshots: [...(Array.isArray(prev.screenshots) ? prev.screenshots : []), ...uploaded],
+      }));
+      setMediaUploadState({ inProgress: false, progress: 100, label: '', error: '' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload screenshots.';
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: msg });
+      showToast({ type: 'error', title: 'Screenshot upload failed', message: msg });
+    }
+  };
+
+  const handleVideoUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('video/')) {
-      showToast({
-        type: 'error',
-        title: 'Invalid video file',
-        message: 'Please select a valid video file (MP4, WebM, MOV, etc.).',
-      });
+    e.target.value = '';
+    if (!file || mediaUploadState.inProgress) return;
+    const errMsg = validateClientFile(file, 'VIDEO');
+    if (errMsg) {
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: errMsg });
+      showToast({ type: 'error', title: 'Invalid video', message: errMsg });
       return;
     }
-    if (file.size > 25 * 1024 * 1024) {
-      showToast({
-        type: 'error',
-        title: 'File too large',
-        message: 'Video file must be under 25 MB. For larger videos, paste a YouTube unlisted link.',
+    setMediaUploadState({ inProgress: true, progress: 0, label: 'Uploading demo video…', error: '' });
+    try {
+      const res = await uploadStorageFile('VIDEO', file, {
+        onProgress: (pct) => setMediaUploadState((prev) => ({ ...prev, progress: pct })),
       });
-      return;
+      if (res.storagePath) {
+        setUnsavedProjectPaths((prev) => [...prev, res.storagePath]);
+      }
+      setFormData((prev) => ({
+        ...prev,
+        videoUrl: res.url,
+        videoStoragePath: res.storagePath,
+      }));
+      setMediaUploadState({ inProgress: false, progress: 100, label: '', error: '' });
+    } catch (err) {
+      const msg = err?.message || 'Unable to upload demo video.';
+      setMediaUploadState({ inProgress: false, progress: 0, label: '', error: msg });
+      showToast({ type: 'error', title: 'Video upload failed', message: msg });
     }
-    const reader = new FileReader();
-    reader.onload = () => setFormData((prev) => ({ ...prev, videoUrl: reader.result }));
-    reader.readAsDataURL(file);
   };
 
   const handleConfirmDelete = async () => {
@@ -727,29 +824,97 @@ export function ProjectsPage() {
                         type="button"
                         className="btn btn-outline btn-sm"
                         onClick={() => {
-                          setFormData((prev) => ({ ...prev, thumbnail: '' }));
+                          if (formData.thumbnailStoragePath && unsavedProjectPaths.includes(formData.thumbnailStoragePath)) {
+                            void deleteStorageObject('vistara-public', formData.thumbnailStoragePath);
+                            setUnsavedProjectPaths((p) => p.filter((x) => x !== formData.thumbnailStoragePath));
+                          }
+                          setFormData((prev) => ({ ...prev, thumbnail: '', thumbnailStoragePath: '' }));
                           if (screenshotInputRef.current) screenshotInputRef.current.value = '';
                         }}
                       >
-                        ✕ Remove Screenshot
+                        ✕ Remove Thumbnail
                       </button>
                     </div>
                   ) : (
                     <button
                       type="button"
                       className="btn btn-outline screenshot-upload-btn"
+                      disabled={mediaUploadState.inProgress}
                       onClick={() => screenshotInputRef.current?.click()}
                     >
-                      📷 Upload Screenshot
+                      📷 Upload Thumbnail ({STORAGE_LIMITS.PROJECT_THUMBNAIL.description})
                     </button>
                   )}
                   <input
                     ref={screenshotInputRef}
                     type="file"
-                    accept="image/*"
+                    accept={STORAGE_LIMITS.PROJECT_THUMBNAIL.accept}
                     style={{ display: 'none' }}
                     onChange={handleScreenshotUpload}
                   />
+                </div>
+
+                <div className="form-field">
+                  <span className="form-label">
+                    Project Screenshots / Gallery <span className="field-optional">(optional, multiple)</span>
+                  </span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={mediaUploadState.inProgress}
+                      onClick={() => galleryInputRef.current?.click()}
+                    >
+                      🖼️ Upload Screenshots ({STORAGE_LIMITS.PROJECT_SCREENSHOT.description})
+                    </button>
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      multiple
+                      accept={STORAGE_LIMITS.PROJECT_SCREENSHOT.accept}
+                      style={{ display: 'none' }}
+                      onChange={handleGalleryScreenshotsUpload}
+                    />
+                  </div>
+                  {mediaUploadState.inProgress && (
+                    <p className="field-hint" role="status" style={{ marginTop: '0.35rem' }}>
+                      {mediaUploadState.label} {mediaUploadState.progress}%
+                    </p>
+                  )}
+                  {mediaUploadState.error && (
+                    <span className="field-error" role="alert" style={{ display: 'block', marginTop: '0.35rem' }}>
+                      {mediaUploadState.error}
+                    </span>
+                  )}
+                  {Array.isArray(formData.screenshots) && formData.screenshots.length > 0 && (
+                    <div style={{ display: 'grid', gap: '0.5rem', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', marginTop: '0.5rem' }}>
+                      {formData.screenshots.map((shot, idx) => (
+                        <div key={`proj-shot-${idx}`} className="screenshot-preview-wrap">
+                          <img
+                            src={shot.url}
+                            alt={shot.fileName || `Screenshot ${idx + 1}`}
+                            className="screenshot-preview-img"
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              if (shot.storagePath && unsavedProjectPaths.includes(shot.storagePath)) {
+                                void deleteStorageObject('vistara-public', shot.storagePath);
+                                setUnsavedProjectPaths((p) => p.filter((x) => x !== shot.storagePath));
+                              }
+                              setFormData((prev) => ({
+                                ...prev,
+                                screenshots: prev.screenshots.filter((_, sIdx) => sIdx !== idx),
+                              }));
+                            }}
+                          >
+                            ✕ Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="form-field">
@@ -798,7 +963,7 @@ export function ProjectsPage() {
                     <input
                       ref={videoInputRef}
                       type="file"
-                      accept="video/*"
+                      accept={STORAGE_LIMITS.VIDEO.accept}
                       style={{ display: 'none' }}
                       onChange={handleVideoUpload}
                     />
@@ -813,7 +978,11 @@ export function ProjectsPage() {
                           type="button"
                           className="btn btn-outline btn-sm"
                           onClick={() => {
-                            setFormData((prev) => ({ ...prev, videoUrl: '' }));
+                            if (formData.videoStoragePath && unsavedProjectPaths.includes(formData.videoStoragePath)) {
+                              void deleteStorageObject('vistara-public', formData.videoStoragePath);
+                              setUnsavedProjectPaths((p) => p.filter((x) => x !== formData.videoStoragePath));
+                            }
+                            setFormData((prev) => ({ ...prev, videoUrl: '', videoStoragePath: '' }));
                             if (videoInputRef.current) videoInputRef.current.value = '';
                           }}
                         >

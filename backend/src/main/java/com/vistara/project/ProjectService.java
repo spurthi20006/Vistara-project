@@ -4,9 +4,12 @@ import com.vistara.common.exception.BadRequestException;
 import com.vistara.common.exception.ForbiddenException;
 import com.vistara.common.exception.ResourceNotFoundException;
 import com.vistara.notification.NotificationService;
+import com.vistara.notification.NotificationType;
 import com.vistara.profile.AlumniProfile;
 import com.vistara.profile.AlumniProfileRepository;
 import com.vistara.project.dto.ProjectDtos;
+import com.vistara.security.VistaraUserPrincipal;
+import com.vistara.storage.StorageService;
 import com.vistara.user.AccountStatus;
 import com.vistara.user.AppUser;
 import com.vistara.user.AppUserRepository;
@@ -47,9 +50,11 @@ public class ProjectService {
     private final ProjectRepository projectRepository;
     private final ProjectAlumniSupportRepository supportRepository;
     private final ProjectLikeRepository likeRepository;
+    private final ProjectScreenshotRepository screenshotRepository;
     private final AppUserRepository appUserRepository;
     private final AlumniProfileRepository alumniProfileRepository;
     private final NotificationService notificationService;
+    private final StorageService storageService;
 
     @Transactional(readOnly = true)
     public Page<ProjectDtos.ProjectResponse> listProjects(
@@ -107,12 +112,16 @@ public class ProjectService {
         Page<Project> projectPage = projectRepository.findAll(spec, pageable);
         List<Project> items = projectPage.getContent();
         if (items.isEmpty()) {
-            return projectPage.map(p -> toResponse(p, viewerUserId, List.of(), 0L, false));
+            return projectPage.map(p -> toResponse(p, viewerUserId, List.of(), List.of(), 0L, false));
         }
 
         List<UUID> projectIds = items.stream().map(Project::getId).toList();
         Map<UUID, List<ProjectAlumniSupport>> supportsByProject = supportRepository
                 .findAllByProjectIdInOrderByJoinedAtAsc(projectIds)
+                .stream()
+                .collect(Collectors.groupingBy(s -> s.getProject().getId()));
+        Map<UUID, List<ProjectScreenshot>> screenshotsByProject = screenshotRepository
+                .findAllByProjectIdInOrderByDisplayOrderAscCreatedAtAsc(projectIds)
                 .stream()
                 .collect(Collectors.groupingBy(s -> s.getProject().getId()));
 
@@ -128,6 +137,7 @@ public class ProjectService {
                 p,
                 viewerUserId,
                 supportsByProject.getOrDefault(p.getId(), List.of()),
+                screenshotsByProject.getOrDefault(p.getId(), List.of()),
                 likeCounts.getOrDefault(p.getId(), 0L),
                 likedByViewer.contains(p.getId())
         ));
@@ -152,8 +162,15 @@ public class ProjectService {
         List<String> teamMembers = buildTeamMembers(owner.getFullName(), req.teamMembers());
         String githubUrl = validateRequiredHttpUrl(req.githubUrl(), "GitHub URL");
         String deploymentUrl = validateRequiredHttpUrl(req.deploymentUrl(), "Deployment URL");
-        String thumbnailUrl = validateOptionalMediaOrHttpUrl(req.thumbnailUrl(), "Thumbnail URL");
-        String videoUrl = validateOptionalMediaOrHttpUrl(req.videoUrl(), "Demo video URL");
+        VistaraUserPrincipal ownerPrincipal = principalFromUser(owner);
+        String thumbStoragePath = validateOptionalOwnedStoragePath(req.thumbnailStoragePath(), ownerPrincipal);
+        String videoStoragePath = validateOptionalOwnedStoragePath(req.videoStoragePath(), ownerPrincipal);
+        String thumbnailUrl = thumbStoragePath != null
+                ? storageService.buildPublicUrl(thumbStoragePath)
+                : validateOptionalMediaOrHttpUrl(req.thumbnailUrl(), "Thumbnail URL");
+        String videoUrl = videoStoragePath != null
+                ? storageService.buildPublicUrl(videoStoragePath)
+                : validateOptionalMediaOrHttpUrl(req.videoUrl(), "Demo video URL");
 
         Project project = new Project();
         project.setOwnerUser(owner);
@@ -166,16 +183,20 @@ public class ProjectService {
         project.setGithubUrl(githubUrl);
         project.setDeploymentUrl(deploymentUrl);
         project.setThumbnailUrl(thumbnailUrl);
+        project.setThumbnailStoragePath(thumbStoragePath);
         project.setVideoUrl(videoUrl);
+        project.setVideoStoragePath(videoStoragePath);
 
         Project saved = projectRepository.save(project);
+
+        List<ProjectScreenshot> savedScreenshots = saveScreenshots(saved, req.screenshots(), ownerPrincipal);
 
         List<ProjectAlumniSupport> savedSupports = List.of();
         if (owner.getRole() == UserRole.STUDENT && req.alumniSupports() != null && !req.alumniSupports().isEmpty()) {
             savedSupports = saveOwnerCreditedSupports(saved, owner, req.alumniSupports(), Set.of());
         }
 
-        return toResponse(saved, ownerUserId, savedSupports, 0L, false);
+        return toResponse(saved, ownerUserId, savedSupports, savedScreenshots, 0L, false);
     }
 
     @Transactional
@@ -187,14 +208,24 @@ public class ProjectService {
             throw new ForbiddenException("Only the project creator can edit this project.");
         }
 
+        VistaraUserPrincipal actorPrincipal = principalFromUser(actor);
+        String oldThumbPath = project.getThumbnailStoragePath();
+        String oldVideoPath = project.getVideoStoragePath();
+
         List<String> techStack = sanitizeRequiredList(req.techStack(), "List at least one technology.");
         List<String> teamMembers = req.teamMembers() != null
                 ? buildTeamMembers(actor.getFullName(), req.teamMembers())
                 : ensureOwnerInTeam(actor.getFullName(), project.getTeamMembers());
         String githubUrl = validateRequiredHttpUrl(req.githubUrl(), "GitHub URL");
         String deploymentUrl = validateRequiredHttpUrl(req.deploymentUrl(), "Deployment URL");
-        String thumbnailUrl = validateOptionalMediaOrHttpUrl(req.thumbnailUrl(), "Thumbnail URL");
-        String videoUrl = validateOptionalMediaOrHttpUrl(req.videoUrl(), "Demo video URL");
+        String nextThumbPath = validateOptionalOwnedStoragePath(req.thumbnailStoragePath(), actorPrincipal);
+        String nextVideoPath = validateOptionalOwnedStoragePath(req.videoStoragePath(), actorPrincipal);
+        String thumbnailUrl = nextThumbPath != null
+                ? storageService.buildPublicUrl(nextThumbPath)
+                : validateOptionalMediaOrHttpUrl(req.thumbnailUrl(), "Thumbnail URL");
+        String videoUrl = nextVideoPath != null
+                ? storageService.buildPublicUrl(nextVideoPath)
+                : validateOptionalMediaOrHttpUrl(req.videoUrl(), "Demo video URL");
 
         project.setTitle(req.title().trim());
         project.setDomain(req.domain().trim());
@@ -205,9 +236,36 @@ public class ProjectService {
         project.setGithubUrl(githubUrl);
         project.setDeploymentUrl(deploymentUrl);
         project.setThumbnailUrl(thumbnailUrl);
+        project.setThumbnailStoragePath(nextThumbPath);
         project.setVideoUrl(videoUrl);
+        project.setVideoStoragePath(nextVideoPath);
 
         Project saved = projectRepository.save(project);
+
+        List<String> removedPaths = new ArrayList<>();
+        if (oldThumbPath != null && !oldThumbPath.equals(nextThumbPath)) {
+            removedPaths.add(oldThumbPath);
+        }
+        if (oldVideoPath != null && !oldVideoPath.equals(nextVideoPath)) {
+            removedPaths.add(oldVideoPath);
+        }
+
+        if (req.screenshots() != null) {
+            List<ProjectScreenshot> existingShots = screenshotRepository.findAllByProjectIdOrderByDisplayOrderAscCreatedAtAsc(projectId);
+            Set<String> keptPaths = req.screenshots().stream()
+                    .map(ProjectDtos.ScreenshotInput::storagePath)
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .collect(Collectors.toSet());
+            for (ProjectScreenshot oldShot : existingShots) {
+                if (oldShot.getStoragePath() != null && !keptPaths.contains(oldShot.getStoragePath())) {
+                    removedPaths.add(oldShot.getStoragePath());
+                }
+            }
+            screenshotRepository.deleteAllByProjectId(projectId);
+            screenshotRepository.flush();
+            saveScreenshots(saved, req.screenshots(), actorPrincipal);
+        }
 
         if (actor.getRole() == UserRole.STUDENT && req.alumniSupports() != null) {
             List<ProjectAlumniSupport> existing = supportRepository.findAllByProjectIdOrderByJoinedAtAsc(projectId);
@@ -223,6 +281,10 @@ public class ProjectService {
             }
         }
 
+        for (String removedPath : removedPaths) {
+            storageService.deleteObjectQuietly(false, removedPath);
+        }
+
         return loadProjectResponse(saved, actorUserId);
     }
 
@@ -234,7 +296,22 @@ public class ProjectService {
         if (!project.getOwnerUser().getId().equals(actorUserId)) {
             throw new ForbiddenException("Only the project creator can delete this project.");
         }
+        List<String> pathsToDelete = new ArrayList<>();
+        if (StringUtils.hasText(project.getThumbnailStoragePath())) {
+            pathsToDelete.add(project.getThumbnailStoragePath());
+        }
+        if (StringUtils.hasText(project.getVideoStoragePath())) {
+            pathsToDelete.add(project.getVideoStoragePath());
+        }
+        for (ProjectScreenshot shot : screenshotRepository.findAllByProjectIdOrderByDisplayOrderAscCreatedAtAsc(projectId)) {
+            if (StringUtils.hasText(shot.getStoragePath())) {
+                pathsToDelete.add(shot.getStoragePath());
+            }
+        }
         projectRepository.delete(project);
+        for (String path : pathsToDelete) {
+            storageService.deleteObjectQuietly(false, path);
+        }
     }
 
     @Transactional
@@ -250,15 +327,22 @@ public class ProjectService {
         } else {
             likeRepository.save(new ProjectLike(projectId, actorUserId));
             liked = true;
-            if (!project.getOwnerUser().getId().equals(actorUserId)) {
+            String targetUrl = "/projects/" + project.getId();
+            if (!project.getOwnerUser().getId().equals(actorUserId)
+                    && !notificationService.existsForRecipientAndActorAndTarget(
+                            project.getOwnerUser().getId(),
+                            List.of(NotificationType.ENGAGEMENT.name(), "engagement"),
+                            actorUserId,
+                            targetUrl
+                    )) {
                 notificationService.notifyUser(
                         project.getOwnerUser().getId(),
-                        "engagement",
-                        "New like on \"" + project.getTitle() + "\"",
+                        NotificationType.ENGAGEMENT.name(),
+                        truncateTitle("New like on \"" + project.getTitle() + "\""),
                         actor.getFullName() + " liked your project.",
                         actorUserId,
                         null,
-                        "/projects/" + project.getId()
+                        targetUrl
                 );
             }
         }
@@ -284,6 +368,7 @@ public class ProjectService {
 
         AlumniProfile alumniProfile = alumniProfileRepository.findWithUserAndBranchByUserId(alumniUserId).orElse(null);
         Optional<ProjectAlumniSupport> existingOpt = supportRepository.findByProjectIdAndAlumniUserId(projectId, alumniUserId);
+        boolean isNewSupport = existingOpt.isEmpty();
 
         ProjectAlumniSupport support = existingOpt.orElseGet(ProjectAlumniSupport::new);
         support.setProject(project);
@@ -294,15 +379,17 @@ public class ProjectService {
         support.setSupportRole(req.supportRole());
         supportRepository.save(support);
 
-        notificationService.notifyUser(
-                project.getOwnerUser().getId(),
-                "project_interaction",
-                req.supportRole().getLabel() + " " + alumni.getFullName(),
-                alumni.getFullName() + " joined your project \"" + project.getTitle() + "\" (" + req.supportRole().getLabel() + ").",
-                alumniUserId,
-                null,
-                "/projects/" + project.getId()
-        );
+        if (isNewSupport) {
+            notificationService.notifyUser(
+                    project.getOwnerUser().getId(),
+                    NotificationType.PROJECT_INTERACTION.name(),
+                    truncateTitle(req.supportRole().getLabel() + " " + alumni.getFullName()),
+                    alumni.getFullName() + " joined your project \"" + project.getTitle() + "\" (" + req.supportRole().getLabel() + ").",
+                    alumniUserId,
+                    null,
+                    "/projects/" + project.getId()
+            );
+        }
 
         return loadProjectResponse(project, alumniUserId);
     }
@@ -373,11 +460,22 @@ public class ProjectService {
         }
         List<ProjectAlumniSupport> saved = supportRepository.saveAll(new ArrayList<>(deduped.values()));
 
-        for (UUID alumniId : new LinkedHashSet<>(notifyAlumniIds)) {
+        Set<UUID> uniqueNotifyIds = new LinkedHashSet<>(notifyAlumniIds);
+        if (uniqueNotifyIds.size() == 1) {
             notificationService.notifyUser(
-                    alumniId,
-                    "project_interaction",
-                    "Credited on \"" + project.getTitle() + "\"",
+                    uniqueNotifyIds.iterator().next(),
+                    NotificationType.PROJECT_INTERACTION.name(),
+                    truncateTitle("Credited on \"" + project.getTitle() + "\""),
+                    owner.getFullName() + " published \"" + project.getTitle() + "\" with your alumni support attribution.",
+                    owner.getId(),
+                    null,
+                    "/projects/" + project.getId()
+            );
+        } else if (!uniqueNotifyIds.isEmpty()) {
+            notificationService.notifyUsersBatch(
+                    uniqueNotifyIds,
+                    NotificationType.PROJECT_INTERACTION.name(),
+                    truncateTitle("Credited on \"" + project.getTitle() + "\""),
                     owner.getFullName() + " published \"" + project.getTitle() + "\" with your alumni support attribution.",
                     owner.getId(),
                     null,
@@ -387,18 +485,69 @@ public class ProjectService {
         return saved;
     }
 
+    private static String truncateTitle(String value) {
+        if (value == null || value.length() <= 180) {
+            return value;
+        }
+        return value.substring(0, 177) + "...";
+    }
+
     private ProjectDtos.ProjectResponse loadProjectResponse(Project project, UUID viewerUserId) {
         List<ProjectAlumniSupport> supports = supportRepository.findAllByProjectIdOrderByJoinedAtAsc(project.getId());
+        List<ProjectScreenshot> screenshots = screenshotRepository.findAllByProjectIdOrderByDisplayOrderAscCreatedAtAsc(project.getId());
         long likeCount = likeRepository.countByIdProjectId(project.getId());
         boolean likedByViewer = viewerUserId != null
                 && likeRepository.existsByIdProjectIdAndIdUserId(project.getId(), viewerUserId);
-        return toResponse(project, viewerUserId, supports, likeCount, likedByViewer);
+        return toResponse(project, viewerUserId, supports, screenshots, likeCount, likedByViewer);
+    }
+
+    private List<ProjectScreenshot> saveScreenshots(
+            Project project,
+            List<ProjectDtos.ScreenshotInput> inputs,
+            VistaraUserPrincipal actor
+    ) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        List<ProjectScreenshot> entities = new ArrayList<>();
+        int idx = 0;
+        for (ProjectDtos.ScreenshotInput input : inputs) {
+            if (input == null || !StringUtils.hasText(input.storagePath())) {
+                continue;
+            }
+            String validatedPath = StorageService.validateOwnedStoragePath(input.storagePath(), actor);
+            ProjectScreenshot shot = new ProjectScreenshot();
+            shot.setProject(project);
+            shot.setStoragePath(validatedPath);
+            shot.setUrl(storageService.buildPublicUrl(validatedPath));
+            shot.setFileName(StringUtils.hasText(input.fileName()) ? input.fileName().trim() : null);
+            shot.setMimeType(StringUtils.hasText(input.mimeType()) ? input.mimeType().trim() : null);
+            shot.setSizeBytes(input.sizeBytes());
+            shot.setDisplayOrder(idx++);
+            entities.add(shot);
+        }
+        if (entities.isEmpty()) {
+            return List.of();
+        }
+        return screenshotRepository.saveAll(entities);
+    }
+
+    private String validateOptionalOwnedStoragePath(String rawPath, VistaraUserPrincipal actor) {
+        if (!StringUtils.hasText(rawPath)) {
+            return null;
+        }
+        return StorageService.validateOwnedStoragePath(rawPath, actor);
+    }
+
+    private static VistaraUserPrincipal principalFromUser(AppUser user) {
+        return new VistaraUserPrincipal(user.getId(), user.getSupabaseUserId(), user.getEmail(), user.getRole(), user.getAccountStatus());
     }
 
     private ProjectDtos.ProjectResponse toResponse(
             Project project,
             UUID viewerUserId,
             List<ProjectAlumniSupport> supports,
+            List<ProjectScreenshot> screenshots,
             long likesCount,
             boolean likedByViewer
     ) {
@@ -413,6 +562,7 @@ public class ProjectService {
                 project.getDomain(),
                 project.getThumbnailUrl(),
                 project.getVideoUrl(),
+                screenshots.stream().map(ProjectDtos.ScreenshotDto::from).toList(),
                 project.getSummary(),
                 project.getDescription(),
                 project.getTechStack() != null ? List.copyOf(project.getTechStack()) : List.of(),

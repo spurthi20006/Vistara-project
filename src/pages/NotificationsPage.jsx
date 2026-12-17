@@ -5,18 +5,15 @@ import { useAppData } from '../context/AppDataContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useToast } from '../hooks/useToast';
 import {
+  NOTIFICATION_TYPE_META,
   getNotificationTypeMeta,
   resolveNotificationTargetUrl,
 } from '../utils/notifications';
 import './NotificationsPage.css';
 
-const FILTER_TABS = [
+const READ_FILTER_TABS = [
   { key: 'all', label: 'All' },
   { key: 'unread', label: 'Unread' },
-  { key: 'connections', label: 'Connections' },
-  { key: 'messages', label: 'Messages' },
-  { key: 'activity', label: 'Projects & Posts' },
-  { key: 'events', label: 'Events & Opportunities' },
 ];
 
 export function NotificationsPage() {
@@ -37,45 +34,23 @@ export function NotificationsPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const [activeFilter, setActiveFilter] = useState('all');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [selectedType, setSelectedType] = useState('');
 
   const isCommunity = currentUser?.role === 'community';
 
   useEffect(() => {
-    void loadNotifications(0);
-  }, [loadNotifications]);
+    void loadNotifications(0, { unreadOnly, type: selectedType });
+  }, [loadNotifications, unreadOnly, selectedType]);
 
-  const tabs = useMemo(() => {
-    if (isCommunity) {
-      return [
-        { key: 'all', label: 'All' },
-        { key: 'unread', label: 'Unread' },
-        { key: 'connections', label: 'Join Requests' },
-        { key: 'events', label: 'Events' },
-        { key: 'activity', label: 'Tasks & Feedback' },
-        { key: 'announcements', label: 'Updates' },
-      ];
-    }
-    return FILTER_TABS;
-  }, [isCommunity]);
+  const typeOptions = useMemo(() => {
+    return Object.entries(NOTIFICATION_TYPE_META).map(([value, meta]) => ({
+      value,
+      label: meta.label,
+    }));
+  }, []);
 
-  const visibleNotifications = useMemo(() => {
-    if (activeFilter === 'all') return notifications;
-    if (activeFilter === 'unread') {
-      return notifications.filter((item) => !item.read);
-    }
-    return notifications.filter((item) => {
-      const meta = getNotificationTypeMeta(item.type);
-      if (!isCommunity && activeFilter === 'events') {
-        return (
-          meta.filterGroup === 'events' ||
-          meta.filterGroup === 'announcements' ||
-          meta.filterGroup === 'opportunities'
-        );
-      }
-      return meta.filterGroup === activeFilter;
-    });
-  }, [notifications, activeFilter, isCommunity]);
+  const visibleNotifications = notifications;
 
   const handleMarkRead = async (id) => {
     try {
@@ -127,7 +102,20 @@ export function NotificationsPage() {
   };
 
   const handlePageChange = (nextPage) => {
-    void loadNotifications(nextPage);
+    void loadNotifications(nextPage, { unreadOnly, type: selectedType });
+  };
+
+  const handleReadFilterChange = (key) => {
+    setUnreadOnly(key === 'unread');
+  };
+
+  const handleTypeChange = (event) => {
+    setSelectedType(event.target.value);
+  };
+
+  const handleResetFilters = () => {
+    setUnreadOnly(false);
+    setSelectedType('');
   };
 
   const handleBack = () => {
@@ -181,11 +169,12 @@ export function NotificationsPage() {
         </div>
 
         <div className="notifications-filter-bar" role="tablist" aria-label="Filter notifications">
-          {tabs.map((tab) => {
+          {READ_FILTER_TABS.map((tab) => {
+            const isSelected = tab.key === 'unread' ? unreadOnly : !unreadOnly;
             const label =
               tab.key === 'unread'
                 ? `Unread (${unreadCount})`
-                : tab.key === 'all'
+                : !unreadOnly && !selectedType
                 ? `All (${totalElements})`
                 : tab.label;
             return (
@@ -193,16 +182,27 @@ export function NotificationsPage() {
                 key={tab.key}
                 type="button"
                 role="tab"
-                aria-selected={activeFilter === tab.key}
-                className={`btn btn-sm ${
-                  activeFilter === tab.key ? 'btn-primary' : 'btn-outline'
-                }`}
-                onClick={() => setActiveFilter(tab.key)}
+                aria-selected={isSelected}
+                className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => handleReadFilterChange(tab.key)}
               >
                 {label}
               </button>
             );
           })}
+          <select
+            className="input input-sm notifications-type-select"
+            aria-label="Filter by notification type"
+            value={selectedType}
+            onChange={handleTypeChange}
+          >
+            <option value="">All types</option>
+            {typeOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         {error && (
@@ -232,20 +232,20 @@ export function NotificationsPage() {
               🔔
             </span>
             <h2>
-              {notifications.length === 0
+              {!unreadOnly && !selectedType
                 ? 'No notifications yet'
-                : 'No notifications in this filter'}
+                : 'No notifications match this filter'}
             </h2>
             <p className="card-muted">
-              {notifications.length === 0
+              {!unreadOnly && !selectedType
                 ? 'Backend notifications about connections, projects, communities, and announcements will appear here.'
-                : 'Try switching back to All to inspect your earlier campus activity.'}
+                : 'Try clearing your filters to inspect earlier campus activity.'}
             </p>
-            {notifications.length > 0 && (
+            {(unreadOnly || selectedType) && (
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                onClick={() => setActiveFilter('all')}
+                onClick={handleResetFilters}
               >
                 Show All Notifications
               </button>

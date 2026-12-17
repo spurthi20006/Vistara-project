@@ -4,6 +4,7 @@ import { SkeletonList } from '../components/Skeleton';
 import { useAppData } from '../context/AppDataContext';
 import { useToast } from '../hooks/useToast';
 import { canEditQuestion } from '../services/questionService';
+import { formatDateTime } from '../utils/dateFormat';
 import './QuestionsPage.css';
 
 export function QuestionsPage() {
@@ -456,7 +457,10 @@ export function QuestionsPage() {
                     </>
                   )}
                   <p className="question-meta">
-                    Asked by {question.author} ({question.authorRole}) · {question.createdAt}
+                    Asked by {question.author} ({question.authorRole}) ·{' '}
+                    <time dateTime={question.createdAt || undefined}>
+                      {formatDateTime(question.createdAt)}
+                    </time>
                   </p>
                   {(question.canEdit || question.canDelete) && (
                     <div className="question-actions">
@@ -494,7 +498,10 @@ export function QuestionsPage() {
                           <li key={ans.id} className="answer-item">
                             <p className="answer-body">{ans.body}</p>
                             <span className="answer-author">
-                              {ans.author} · {ans.authorRole} · {ans.createdAt}
+                              {ans.author} · {ans.authorRole} ·{' '}
+                              <time dateTime={ans.createdAt || undefined}>
+                                {formatDateTime(ans.createdAt)}
+                              </time>
                             </span>
                             {ans.canDelete && (
                               <button

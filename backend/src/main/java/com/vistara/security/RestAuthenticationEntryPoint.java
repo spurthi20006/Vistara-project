@@ -29,14 +29,15 @@ public class RestAuthenticationEntryPoint implements AuthenticationEntryPoint {
             HttpServletResponse response,
             AuthenticationException authException
     ) throws IOException {
-        if (authException instanceof AccountInactiveException) {
+        if (authException instanceof AccountInactiveException inactiveException) {
             response.setStatus(HttpStatus.FORBIDDEN.value());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            ApiErrorResponse body = ApiErrorResponse.of(
+            ApiErrorResponse body = ApiErrorResponse.withReason(
                     HttpStatus.FORBIDDEN.value(),
-                    "ACCOUNT_INACTIVE",
-                    authException.getMessage(),
-                    request.getRequestURI()
+                    inactiveException.getErrorCode(),
+                    inactiveException.getMessage(),
+                    request.getRequestURI(),
+                    inactiveException.getReason()
             );
             objectMapper.writeValue(response.getOutputStream(), body);
             return;

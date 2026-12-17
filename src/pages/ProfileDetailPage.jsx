@@ -15,14 +15,14 @@ import {
   getAlumniProfileById,
 } from '../services/profileService';
 import * as feedService from '../services/feedService';
-import { formatLastUpdated, isTeammateRequestActive } from '../utils/dateFormat';
+import { formatDateTime, formatLastUpdated, isTeammateRequestActive } from '../utils/dateFormat';
 import './ProfileDetailPage.css';
 
 export function ProfileDetailPage({ kind }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { currentUser } = useAppData();
+  const { currentUser, projects, refreshProjects } = useAppData();
   const {
     canManage: canManageConnections,
     getConnectionState,
@@ -43,6 +43,12 @@ export function ProfileDetailPage({ kind }) {
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [connectionStatusError, setConnectionStatusError] = useState('');
   const [connectionStatusFor, setConnectionStatusFor] = useState('');
+
+  useEffect(() => {
+    if (kind === 'student') {
+      void refreshProjects();
+    }
+  }, [kind, refreshProjects]);
   const [connectionActionLoading, setConnectionActionLoading] = useState(false);
   const [confirmConnectionRemoval, setConfirmConnectionRemoval] = useState(false);
 
@@ -119,7 +125,14 @@ export function ProfileDetailPage({ kind }) {
         if (!cancelled) setConnectionStatusLoading(false);
       });
 
-    return () => {
+    const isOwnProfile = Boolean(currentUser && person && currentUser.id === person.id);
+  const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin');
+  const studentProjects =
+    kind === 'student' && person && Array.isArray(projects)
+      ? projects.filter((proj) => proj.ownerId === person.id)
+      : [];
+
+  return () => {
       cancelled = true;
     };
   }, [canManageConnections, currentUser?.id, id, refreshConnectionStatus]);
@@ -198,7 +211,14 @@ export function ProfileDetailPage({ kind }) {
   };
 
   if (status === 'loading') {
-    return (
+    const isOwnProfile = Boolean(currentUser && person && currentUser.id === person.id);
+  const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin');
+  const studentProjects =
+    kind === 'student' && person && Array.isArray(projects)
+      ? projects.filter((proj) => proj.ownerId === person.id)
+      : [];
+
+  return (
       <section className="page-section">
         <PageMeta
           title={kind === 'alumni' ? 'Loading Alumni Profile' : 'Loading Student Profile'}
@@ -227,7 +247,14 @@ export function ProfileDetailPage({ kind }) {
   }
 
   if (status === 'error') {
-    return (
+    const isOwnProfile = Boolean(currentUser && person && currentUser.id === person.id);
+  const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin');
+  const studentProjects =
+    kind === 'student' && person && Array.isArray(projects)
+      ? projects.filter((proj) => proj.ownerId === person.id)
+      : [];
+
+  return (
       <section className="page-section">
         <PageMeta
           title="Unable to Load Profile"
@@ -265,7 +292,14 @@ export function ProfileDetailPage({ kind }) {
   }
 
   if (status === 'not-found' || !person) {
-    return (
+    const isOwnProfile = Boolean(currentUser && person && currentUser.id === person.id);
+  const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin');
+  const studentProjects =
+    kind === 'student' && person && Array.isArray(projects)
+      ? projects.filter((proj) => proj.ownerId === person.id)
+      : [];
+
+  return (
       <section className="page-section">
         <PageMeta
           title="Profile Not Found"
@@ -310,6 +344,13 @@ export function ProfileDetailPage({ kind }) {
     .filter(Boolean)
     .join(' · ');
   const connectionStatusReady = connectionStatusFor === person.id;
+
+  const isOwnProfile = Boolean(currentUser && person && currentUser.id === person.id);
+  const canSeeUsn = Boolean(isOwnProfile || currentUser?.role === 'admin');
+  const studentProjects =
+    kind === 'student' && person && Array.isArray(projects)
+      ? projects.filter((proj) => proj.ownerId === person.id)
+      : [];
 
   return (
     <section className="page-section">
@@ -450,6 +491,9 @@ export function ProfileDetailPage({ kind }) {
                     : person.year || 'Student'}
                 </span>
                 {kind === 'alumni' && <AlumniVerificationBadge record={person} showNonApproved />}
+                {kind === 'student' && person.verificationStatus === 'VERIFIED' && (
+                  <span className="tag badge-success">✓ Verified Student</span>
+                )}
               </div>
               <h1 className="profile-detail-name">{person.name}</h1>
               <p className="profile-detail-sub">
@@ -461,20 +505,102 @@ export function ProfileDetailPage({ kind }) {
             </div>
           </header>
 
-          {person.bio && (
-            <section aria-labelledby="bio-heading">
-              <h2 id="bio-heading" className="section-subheading">
-                Overview
-              </h2>
-              <p className="card-muted">{person.bio}</p>
-            </section>
-          )}
+          {/* Academic & Profile Details Summary Grid */}
+          <section aria-labelledby="profile-details-heading">
+            <h2 id="profile-details-heading" className="section-subheading">
+              {kind === 'alumni' ? 'Alumni & Academic Details' : 'Academic & Profile Details'}
+            </h2>
+            <div className="profile-meta-grid">
+              {person.department && (
+                <div className="profile-meta-item">
+                  <span className="profile-meta-label">Branch / Department</span>
+                  <span className="profile-meta-value">{person.department}</span>
+                </div>
+              )}
+              {kind === 'student' ? (
+                <>
+                  {person.year && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Academic Year</span>
+                      <span className="profile-meta-value">{person.year}</span>
+                    </div>
+                  )}
+                  {person.graduationYear && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Expected Graduation</span>
+                      <span className="profile-meta-value">Class of {person.graduationYear}</span>
+                    </div>
+                  )}
+                  {canSeeUsn && person.usn && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">USN</span>
+                      <span className="profile-meta-value">{person.usn}</span>
+                    </div>
+                  )}
+                  <div className="profile-meta-item">
+                    <span className="profile-meta-label">Verification Status</span>
+                    <span className="profile-meta-value">
+                      {person.verificationStatus === 'VERIFIED' ? 'Verified' : 'Unverified'}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {person.graduationYear && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Graduation Year</span>
+                      <span className="profile-meta-value">Class of {person.graduationYear}</span>
+                    </div>
+                  )}
+                  {person.company && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Company</span>
+                      <span className="profile-meta-value">{person.company}</span>
+                    </div>
+                  )}
+                  {person.jobRole && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Designation</span>
+                      <span className="profile-meta-value">{person.jobRole}</span>
+                    </div>
+                  )}
+                  {person.location && (
+                    <div className="profile-meta-item">
+                      <span className="profile-meta-label">Location</span>
+                      <span className="profile-meta-value">{person.location}</span>
+                    </div>
+                  )}
+                  <div className="profile-meta-item">
+                    <span className="profile-meta-label">Verification Status</span>
+                    <span className="profile-meta-value">
+                      {person.verificationStatus === 'APPROVED'
+                        ? 'Approved Alumni'
+                        : person.verificationStatus === 'REJECTED'
+                        ? 'Rejected'
+                        : 'Pending Review'}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
 
-          {Array.isArray(person.skills) && person.skills.length > 0 && (
-            <section aria-labelledby="skills-heading">
-              <h2 id="skills-heading" className="section-subheading">
-                Skills &amp; Focus Areas
-              </h2>
+          <section aria-labelledby="bio-heading">
+            <h2 id="bio-heading" className="section-subheading">
+              Overview
+            </h2>
+            {person.bio ? (
+              <p className="card-muted">{person.bio}</p>
+            ) : (
+              <p className="profile-empty-note">No bio added yet.</p>
+            )}
+          </section>
+
+          <section aria-labelledby="skills-heading">
+            <h2 id="skills-heading" className="section-subheading">
+              Skills &amp; Focus Areas
+            </h2>
+            {Array.isArray(person.skills) && person.skills.length > 0 ? (
               <div className="tag-list skill-pills-display">
                 {person.skills.map((skill) => (
                   <span key={skill} className="skill-dark-pill">
@@ -482,36 +608,42 @@ export function ProfileDetailPage({ kind }) {
                   </span>
                 ))}
               </div>
-            </section>
-          )}
+            ) : (
+              <p className="profile-empty-note">No skills listed yet.</p>
+            )}
+          </section>
 
-          {kind === 'alumni' &&
-            Array.isArray(person.mentorshipTopics) &&
-            person.mentorshipTopics.length > 0 && (
+          {kind === 'alumni' && (
             <section aria-labelledby="mentorship-heading">
               <h2 id="mentorship-heading" className="section-subheading">
                 Mentorship Topics
               </h2>
-              <ul className="detail-list">
-                {person.mentorshipTopics.map((topic) => (
-                  <li key={topic}>{topic}</li>
-                ))}
-              </ul>
+              {Array.isArray(person.mentorshipTopics) && person.mentorshipTopics.length > 0 ? (
+                <ul className="detail-list">
+                  {person.mentorshipTopics.map((topic) => (
+                    <li key={topic}>{topic}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="profile-empty-note">No mentorship topics listed yet.</p>
+              )}
             </section>
           )}
 
-          {kind === 'student' &&
-            Array.isArray(person.interests) &&
-            person.interests.length > 0 && (
+          {kind === 'student' && (
             <section aria-labelledby="interests-heading">
               <h2 id="interests-heading" className="section-subheading">
                 Research &amp; Project Interests
               </h2>
-              <ul className="detail-list">
-                {person.interests.map((interest) => (
-                  <li key={interest}>{interest}</li>
-                ))}
-              </ul>
+              {Array.isArray(person.interests) && person.interests.length > 0 ? (
+                <ul className="detail-list">
+                  {person.interests.map((interest) => (
+                    <li key={interest}>{interest}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="profile-empty-note">No research or project interests listed yet.</p>
+              )}
             </section>
           )}
 
@@ -559,71 +691,117 @@ export function ProfileDetailPage({ kind }) {
           )}
 
           {/* Student Verified Certificates + URL Links */}
-          {kind === 'student' && person.certificates && person.certificates.length > 0 && (
+          {kind === 'student' && (
             <section aria-labelledby="certificates-heading">
               <h2 id="certificates-heading" className="section-subheading">
-                Certificates &amp; Verified Credentials ({person.certificates.length})
+                Certificates &amp; Verified Credentials ({person.certificates?.length || 0})
               </h2>
-              <div className="profile-cert-grid">
-                {person.certificates.map((cert) => (
-                  <div key={cert.id} className="profile-cert-card">
-                    <div className="profile-cert-header">
-                      <div className="profile-cert-badge" aria-hidden="true">🏅</div>
-                      <div>
-                        <h3 className="profile-cert-title">{cert.title}</h3>
-                        <p className="profile-cert-issuer">
-                          {cert.issuer} {cert.issueDate && `· ${cert.issueDate}`}
-                        </p>
+              {person.certificates && person.certificates.length > 0 ? (
+                <div className="profile-cert-grid">
+                  {person.certificates.map((cert) => (
+                    <div key={cert.id} className="profile-cert-card">
+                      <div className="profile-cert-header">
+                        <div className="profile-cert-badge" aria-hidden="true">🏅</div>
+                        <div>
+                          <h3 className="profile-cert-title">{cert.title}</h3>
+                          <p className="profile-cert-issuer">
+                            {cert.issuer} {cert.issueDate && `· ${cert.issueDate}`}
+                          </p>
+                        </div>
                       </div>
+                      {cert.url && (
+                        <div className="profile-cert-link-box">
+                          <a
+                            href={cert.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="profile-cert-link"
+                          >
+                            Verify Credential ↗
+                          </a>
+                          <CopyButton text={cert.url} label="Copy Credential URL" />
+                        </div>
+                      )}
                     </div>
-                    {cert.url && (
-                      <div className="profile-cert-link-box">
-                        <a
-                          href={cert.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="profile-cert-link"
-                        >
-                          Verify Credential ↗
-                        </a>
-                        <CopyButton text={cert.url} label="Copy Credential URL" />
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="profile-empty-note">No certificates added yet.</p>
+              )}
             </section>
           )}
 
           {/* Student Experience & Internships */}
-          {kind === 'student' && person.experiences && person.experiences.length > 0 && (
+          {kind === 'student' && (
             <section aria-labelledby="experience-heading">
               <h2 id="experience-heading" className="section-subheading">
-                Experience &amp; Internships ({person.experiences.length})
+                Experience &amp; Internships ({person.experiences?.length || 0})
               </h2>
-              <div className="profile-exp-timeline">
-                {person.experiences.map((exp) => (
-                  <div key={exp.id} className="profile-exp-card">
-                    <div className="profile-exp-header">
-                      <div>
-                        <h3 className="profile-exp-role">{exp.role}</h3>
-                        <p className="profile-exp-company">
-                          <strong>{exp.company}</strong>
-                        </p>
+              {person.experiences && person.experiences.length > 0 ? (
+                <div className="profile-exp-timeline">
+                  {person.experiences.map((exp) => (
+                    <div key={exp.id} className="profile-exp-card">
+                      <div className="profile-exp-header">
+                        <div>
+                          <h3 className="profile-exp-role">{exp.role}</h3>
+                          <p className="profile-exp-company">
+                            <strong>{exp.company}</strong>
+                          </p>
+                        </div>
+                        <span className="tag profile-exp-duration">{exp.duration}</span>
                       </div>
-                      <span className="tag profile-exp-duration">{exp.duration}</span>
+                      {exp.description && (
+                        <p className="profile-exp-desc">{exp.description}</p>
+                      )}
                     </div>
-                    {exp.description && (
-                      <p className="profile-exp-desc">{exp.description}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="profile-empty-note">No experience or internships added yet.</p>
+              )}
+            </section>
+          )}
+
+          {/* Student Published Projects */}
+          {kind === 'student' && (
+            <section aria-labelledby="student-projects-heading">
+              <h2 id="student-projects-heading" className="section-subheading">
+                Published Projects ({studentProjects.length})
+              </h2>
+              {studentProjects.length > 0 ? (
+                <div className="profile-projects-grid">
+                  {studentProjects.map((project) => (
+                    <article key={project.id} className="profile-project-card">
+                      <div className="profile-project-head">
+                        <h3 className="profile-project-title">{project.title}</h3>
+                        {project.domain && <span className="tag">{project.domain}</span>}
+                      </div>
+                      {project.summary && (
+                        <p className="profile-project-summary">{project.summary}</p>
+                      )}
+                      {Array.isArray(project.techStack) && project.techStack.length > 0 && (
+                        <div className="tag-list">
+                          {project.techStack.slice(0, 5).map((tech) => (
+                            <span key={tech} className="tag">{tech}</span>
+                          ))}
+                        </div>
+                      )}
+                      <div>
+                        <Link to={`/projects/${project.id}`} className="btn btn-outline btn-sm">
+                          View Project →
+                        </Link>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <p className="profile-empty-note">No projects published yet.</p>
+              )}
             </section>
           )}
 
           {/* Alumni Published Posts */}
-          {kind === 'alumni' && (authorPostsError || authorPosts.length > 0) && (
+          {kind === 'alumni' && (
             <section aria-labelledby="alumni-posts-heading">
               <h2 id="alumni-posts-heading" className="section-subheading">
                 Published Announcements &amp; Guidance ({authorPosts.length})
@@ -636,12 +814,17 @@ export function ProfileDetailPage({ kind }) {
                   </button>
                 </div>
               )}
+              {!authorPostsError && authorPosts.length === 0 ? (
+                <p className="profile-empty-note">No announcements or guidance posts published yet.</p>
+              ) : (
               <div className="profile-author-posts-grid">
                 {authorPosts.map((post) => (
                   <div key={post.id} className="profile-post-card">
                     <div className="post-header-line">
                       <span className="tag">{post.category}</span>
-                      <time className="card-muted">{post.createdAt}</time>
+                      <time className="card-muted" dateTime={post.createdAt || undefined}>
+                        {formatDateTime(post.createdAt)}
+                      </time>
                     </div>
                     <h3 className="profile-post-title">{post.title}</h3>
                     <p className="profile-post-content">{post.content}</p>
@@ -717,6 +900,7 @@ export function ProfileDetailPage({ kind }) {
                   </div>
                 ))}
               </div>
+              )}
             </section>
           )}
 
@@ -724,7 +908,7 @@ export function ProfileDetailPage({ kind }) {
             profile={person}
             isOwner={Boolean(currentUser && currentUser.id === person.id)}
             allowEdit={false}
-            showResume={kind === 'student' && Boolean(person.resumeUrl)}
+            showResume={kind === 'student'}
           />
 
           {person.email && (

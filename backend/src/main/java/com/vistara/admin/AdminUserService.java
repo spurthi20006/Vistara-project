@@ -284,6 +284,12 @@ public class AdminUserService {
         }
 
         String reason = request != null ? trimToNull(request.reason()) : null;
+        if (reason == null || reason.length() < 5) {
+            throw new BadRequestException(
+                    "DELETION_REASON_REQUIRED",
+                    "A meaningful deletion reason (at least 5 characters) is required."
+            );
+        }
         user.setDeletedAt(Instant.now());
         user.setDeletedBy(actorAdminId);
         user.setDeletionReason(reason);

@@ -9,6 +9,7 @@ import {
   mapQuestionResponse,
   toBackendTag,
 } from '../src/services/questionService.js';
+import { formatDateTime } from '../src/utils/dateFormat.js';
 
 const ROOT_DIR = process.cwd();
 
@@ -115,4 +116,37 @@ test('Questions frontend and context use backend question APIs instead of seeded
   assert.equal(page.includes('window.confirm('), true);
   assert.equal(page.includes('setTimeout(() => setSearchTerm'), true);
   assert.equal(page.includes('questions.filter((q) => q.tag'), false);
+});
+
+test('formatDateTime formats UTC ISO timestamps in local timezone with AM/PM and handles invalid values safely', () => {
+  const iso = '2026-12-17T09:06:52.239304Z';
+  const expected = new Date(iso).toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const formatted = formatDateTime(iso);
+  assert.equal(formatted, expected);
+  assert.match(formatted, /\b(am|pm)\b/i);
+  assert.match(formatted, /\b2026\b/);
+
+  assert.equal(formatDateTime(null), 'Recently');
+  assert.equal(formatDateTime(undefined), 'Recently');
+  assert.equal(formatDateTime(''), 'Recently');
+  assert.equal(formatDateTime('not-a-date'), 'not-a-date');
+});
+
+test('QuestionsPage renders formatted timestamps for both questions and answers without altering edit window logic', () => {
+  const page = fs.readFileSync(path.join(ROOT_DIR, 'src/pages/QuestionsPage.jsx'), 'utf8');
+  const dateFormatSource = fs.readFileSync(path.join(ROOT_DIR, 'src/utils/dateFormat.js'), 'utf8');
+
+  assert.equal(page.includes('formatDateTime(question.createdAt)'), true);
+  assert.equal(page.includes('formatDateTime(ans.createdAt)'), true);
+  assert.equal(page.includes('<time dateTime={question.createdAt || undefined}>'), true);
+  assert.equal(page.includes('<time dateTime={ans.createdAt || undefined}>'), true);
+  assert.equal(/timeZone\s*:/.test(dateFormatSource), false);
 });
