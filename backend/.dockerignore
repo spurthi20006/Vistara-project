@@ -1,0 +1,17 @@
+# Exclude local secrets, build artifacts, and IDE/OS files from Docker context
+.env
+.env.*
+target/
+.m2/
+.git/
+.gitignore
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+run-phase12-test.ps1
+HELP.md
+README.md
+Dockerfile
+.dockerignore

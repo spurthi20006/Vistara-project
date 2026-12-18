@@ -13,6 +13,10 @@ springdoc:
   api-docs:
     enabled: ${OPENAPI_DOCS_ENABLED:false}
 
+vistara:
+  cors:
+    allowed-origins: ${VISTARA_CORS_ALLOWED_ORIGINS:https://*.vercel.app}
+
 logging:
   level:
     root: WARN
