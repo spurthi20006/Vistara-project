@@ -405,11 +405,11 @@ export function ActivityLogSection({ activityLog = [] }) {
               <tbody>
                 {filtered.map((entry) => (
                   <tr key={entry.id}>
-                    <td><time>{entry.timestamp}</time></td>
-                    <td><span className="tag">{entry.category}</span></td>
-                    <td><strong>{entry.action}</strong></td>
-                    <td>{entry.detail}</td>
-                    <td>{entry.actor}</td>
+                    <td data-label="Timestamp"><time>{entry.timestamp}</time></td>
+                    <td data-label="Category"><span className="tag">{entry.category}</span></td>
+                    <td data-label="Action"><strong>{entry.action}</strong></td>
+                    <td data-label="Details">{entry.detail}</td>
+                    <td data-label="Performed By">{entry.actor}</td>
                   </tr>
                 ))}
               </tbody>

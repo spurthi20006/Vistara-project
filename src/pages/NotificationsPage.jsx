@@ -191,7 +191,7 @@ export function NotificationsPage() {
             );
           })}
           <select
-            className="input input-sm notifications-type-select"
+            className="form-select notifications-type-select"
             aria-label="Filter by notification type"
             value={selectedType}
             onChange={handleTypeChange}

@@ -307,7 +307,7 @@ export function HackathonsPage() {
               <p className="page-subtitle">Search active, authorized team posts from the Vistara backend.</p>
             </div>
           </div>
-          <form className="two-col-grid" onSubmit={handleSearch}>
+          <form className="hack-search-form" onSubmit={handleSearch}>
             <div className="form-field">
               <label htmlFor="team-post-search" className="form-label">Search</label>
               <input

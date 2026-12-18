@@ -148,8 +148,7 @@ export function CommunityRequestsPanel() {
 
         {/* 4 Summary KPI Cards */}
         <div
-          className="sv-stats-grid"
-          style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}
+          className="sv-stats-grid um-stats-auto"
           aria-label="Community requests statistics"
         >
           <div className="um-stat-card">
@@ -200,7 +199,7 @@ export function CommunityRequestsPanel() {
           ))}
         </div>
 
-        <div className="um-controls-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
+        <div className="um-controls-grid um-controls-auto">
           <div className="um-control-field">
             <label htmlFor="creq-search" className="um-control-label">
               Search Community, Student, or Email
@@ -242,26 +241,21 @@ export function CommunityRequestsPanel() {
             {' · Newest submissions first'}
           </span>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="um-controls-actions">
             {hasActiveFilters && (
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                style={{ minHeight: '36px' }}
                 onClick={handleResetFilters}
               >
                 Reset Filters
               </button>
             )}
-            <label
-              htmlFor="creq-page-size"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem' }}
-            >
+            <label htmlFor="creq-page-size" className="um-rows-label">
               <span>Rows:</span>
               <select
                 id="creq-page-size"
-                className="form-select"
-                style={{ width: 'auto', minHeight: '36px', padding: '0.25rem 0.5rem' }}
+                className="form-select um-rows-select"
                 value={pageSize}
                 onChange={(e) => setPageSize(Number(e.target.value))}
               >

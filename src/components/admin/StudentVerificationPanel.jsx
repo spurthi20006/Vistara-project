@@ -457,21 +457,17 @@ export function StudentVerificationPanel() {
               : `Showing ${startIndex + 1}–${endIndex} of ${totalItems} students`}
           </span>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="um-controls-actions">
             {hasActiveFilters && (
               <button type="button" className="btn btn-outline btn-sm" onClick={handleResetFilters}>
                 Reset Filters
               </button>
             )}
-            <label
-              htmlFor="sv-page-size"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem' }}
-            >
+            <label htmlFor="sv-page-size" className="um-rows-label">
               <span>Rows:</span>
               <select
                 id="sv-page-size"
-                className="form-select"
-                style={{ width: 'auto', minHeight: '36px', padding: '0.25rem 0.5rem' }}
+                className="form-select um-rows-select"
                 value={pageSize}
                 onChange={(e) => setPageSize(Number(e.target.value))}
               >

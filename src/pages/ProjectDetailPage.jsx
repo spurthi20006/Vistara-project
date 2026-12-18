@@ -172,7 +172,7 @@ export function ProjectDetailPage() {
               <h2 id="proj-screenshots-heading" className="section-subheading">
                 Screenshots ({project.screenshots.length})
               </h2>
-              <div style={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', marginTop: '0.5rem' }}>
+              <div style={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', marginTop: '0.5rem' }}>
                 {project.screenshots.map((shot, idx) => (
                   <img
                     key={shot.id || `shot-${idx}`}

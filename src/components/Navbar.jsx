@@ -139,7 +139,7 @@ export function Navbar() {
   };
 
   return (
-    <header className={`site-header ${scrollY > 10 ? 'is-scrolled' : ''}`}>
+    <header className={`site-header ${scrollY > 10 ? 'is-scrolled' : ''} ${mobileOpen ? 'is-drawer-open' : ''}`}>
       <div className="container navbar-single-row">
         <div className="navbar-left-group">
           <Link to={brandTarget} className="navbar-brand" aria-label="Vistara home">

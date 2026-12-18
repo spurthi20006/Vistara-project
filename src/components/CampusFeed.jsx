@@ -1112,7 +1112,7 @@ export function CampusFeed({ isAdminSection = false }) {
                       item.feedType === 'alumni' ||
                       item.feedType === 'community') &&
                       (item.photoUrls?.length > 0 || item.photoUrl) && (
-                        <div className="post-media-photo-wrap" style={{ display: 'grid', gap: '0.5rem', gridTemplateColumns: (item.photoUrls?.length || 1) > 1 ? 'repeat(auto-fit, minmax(180px, 1fr))' : '1fr' }}>
+                        <div className={`post-media-photo-wrap ${(item.photoUrls?.length || 1) > 1 ? 'is-multi' : ''}`}>
                           {(item.photoUrls?.length > 0 ? item.photoUrls : [item.photoUrl]).map((src, idx) => (
                             <img
                               key={`${item.id}-photo-${idx}`}

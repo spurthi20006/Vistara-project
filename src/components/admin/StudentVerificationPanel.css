@@ -28,7 +28,13 @@
   }
 }
 
-@media (min-width: 1160px) {
+@media (min-width: 1024px) {
+  .sv-controls-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1280px) {
   .sv-controls-grid {
     grid-template-columns: 1.5fr repeat(5, minmax(0, 1fr));
   }
@@ -135,54 +141,4 @@
   font-weight: 600;
 }
 
-@media (max-width: 1120px) {
-  .sv-table thead {
-    display: none;
-  }
-
-  .sv-table,
-  .sv-table tbody,
-  .sv-table tr,
-  .sv-table td {
-    display: block;
-    width: 100%;
-  }
-
-  .sv-table tr {
-    padding: var(--space-4);
-    border-bottom: 1px solid var(--border-color);
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .sv-table td {
-    padding: 0;
-    border-bottom: none;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem;
-  }
-
-  .sv-table td::before {
-    content: attr(data-label);
-    font-size: 0.72rem;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-muted);
-  }
-
-  .sv-table td[data-label='Actions'] {
-    justify-content: flex-start;
-    padding-top: var(--space-2);
-    margin-top: 0.25rem;
-    border-top: 1px dashed var(--border-color);
-  }
-
-  .sv-table td[data-label='Actions']::before {
-    width: 100%;
-  }
-}
+/* Stacked mobile/tablet table layout is unified with .um-table in UserManagementPanel.css */

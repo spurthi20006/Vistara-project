@@ -25,7 +25,7 @@
 }
 
 @media (min-width: 640px) {
-  .cdash-header-card {
+  .cdash-header-inner {
     padding: var(--space-5);
   }
 }
@@ -405,6 +405,19 @@
   .cdash-table td {
     padding: 0.25rem 0;
     border-bottom: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .cdash-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.72rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
   }
 }
 

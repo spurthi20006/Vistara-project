@@ -347,11 +347,11 @@ export function EventsSection({
                     <tbody>
                       {(activeEvent.registrations || []).map((reg) => (
                         <tr key={reg.id}>
-                          <td>
+                          <td data-label="Participant">
                             <strong>{reg.memberName}</strong>
                             <div className="cdash-item-meta">{reg.email}</div>
                           </td>
-                          <td>
+                          <td data-label="Attendance">
                             <select
                               className="form-select cdash-inline-select"
                               value={reg.status}

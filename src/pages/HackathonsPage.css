@@ -44,3 +44,16 @@
 .application-lead a {
   overflow-wrap: anywhere;
 }
+
+.hack-search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@media (min-width: 768px) {
+  .hack-search-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: end;
+  }
+}

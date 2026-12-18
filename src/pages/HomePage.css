@@ -317,6 +317,7 @@
 
 .feed-actions-group {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   flex-shrink: 0;
 }
@@ -358,7 +359,8 @@
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.38rem 0.65rem;
+  min-height: 44px;
+  padding: 0.4rem 0.7rem;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-color);
   background-color: var(--bg-surface-elevated, #ffffff);
@@ -368,6 +370,13 @@
   white-space: nowrap;
   cursor: pointer;
   transition: all 0.15s ease-in-out;
+}
+
+@media (min-width: 1024px) {
+  .feed-tab-btn {
+    min-height: 36px;
+    padding: 0.38rem 0.65rem;
+  }
 }
 
 .feed-tab-btn:hover {
@@ -502,9 +511,10 @@
 /* Card Header */
 .feed-card-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
 }
 
 .feed-author-meta {
@@ -512,7 +522,7 @@
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 180px;
 }
 
 .feed-author-text {
@@ -949,7 +959,7 @@
 
 .feed-branch-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
   gap: 0.4rem;
   padding: 0.65rem;
   border: 1px solid var(--border-color);

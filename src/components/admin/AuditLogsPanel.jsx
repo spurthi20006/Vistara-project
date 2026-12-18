@@ -109,7 +109,7 @@ function AuditLogDetailModal({ entry, onClose }) {
           </button>
         </div>
 
-        <div className="um-detail-grid" style={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div className="um-detail-grid">
           <div className="um-detail-item">
             <span className="um-detail-label">Timestamp</span>
             <span className="um-detail-val">{formatTimestamp(entry.createdAt)}</span>
@@ -294,7 +294,7 @@ export function AuditLogsPanel() {
               : `Showing ${startIndex + 1}–${endIndex} of ${totalItems} records`}
           </span>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="um-controls-actions">
             {hasActiveFilters && (
               <button
                 type="button"
@@ -304,15 +304,11 @@ export function AuditLogsPanel() {
                 Reset Filters
               </button>
             )}
-            <label
-              htmlFor="audit-page-size"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem' }}
-            >
+            <label htmlFor="audit-page-size" className="um-rows-label">
               <span>Rows:</span>
               <select
                 id="audit-page-size"
-                className="form-select"
-                style={{ width: 'auto', minHeight: '36px', padding: '0.25rem 0.5rem' }}
+                className="form-select um-rows-select"
                 value={pageSize}
                 onChange={(e) => setPageSize(Number(e.target.value))}
               >

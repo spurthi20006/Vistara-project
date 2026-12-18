@@ -428,7 +428,7 @@ export function MembersSection({
                   const profileRoute = resolveProfileRoute(member);
                   return (
                   <tr key={member.id}>
-                    <td>
+                    <td data-label="Member">
                       {profileRoute ? (
                         <Link
                           to={profileRoute}
@@ -450,16 +450,16 @@ export function MembersSection({
                       <div className="cdash-item-meta">{member.email}</div>
                       <div className="cdash-item-meta">{member.year} · {member.department}</div>
                     </td>
-                    <td>
+                    <td data-label="Role & Responsibilities">
                       <span className="tag">{member.role}</span>
                       <p className="cdash-item-body">{member.responsibility}</p>
                     </td>
-                    <td>
+                    <td data-label="Status">
                       <span className={`tag ${member.status === 'Active' ? 'badge-success' : 'badge-warning'}`}>
                         {member.status}
                       </span>
                     </td>
-                    <td>
+                    <td data-label="Actions">
                       <div className="cdash-actions-row">
                         <button
                           type="button"

@@ -7,6 +7,10 @@
   transition: box-shadow var(--transition-base), background-color var(--transition-base);
 }
 
+.site-header.is-drawer-open {
+  z-index: var(--z-drawer);
+}
+
 .site-header.is-scrolled {
   box-shadow: var(--shadow-md);
 }
@@ -126,21 +130,28 @@
 
 .navbar-desktop-search {
   display: none;
-  flex: 0 1 130px;
-  min-width: 96px;
+  flex: 0 1 240px;
+  min-width: 150px;
+}
+
+@media (min-width: 1024px) {
+  .navbar-desktop-search {
+    flex: 0 1 150px;
+    min-width: 118px;
+  }
 }
 
 @media (min-width: 1120px) {
   .navbar-desktop-search {
     flex: 0 1 175px;
-    min-width: 120px;
+    min-width: 125px;
   }
 }
 
 @media (min-width: 1240px) {
   .navbar-desktop-search {
     flex: 0 1 220px;
-    min-width: 135px;
+    min-width: 145px;
   }
 }
 
@@ -270,6 +281,7 @@
   top: calc(100% + 0.45rem);
   right: 0;
   min-width: 205px;
+  max-width: calc(100vw - 1.5rem);
   background-color: var(--bg-surface-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);

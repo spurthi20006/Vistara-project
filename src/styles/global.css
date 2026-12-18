@@ -623,6 +623,20 @@ textarea:focus-visible,
   margin-bottom: 0;
 }
 
+.filter-bar-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+@media (min-width: 640px) {
+  .filter-bar-split {
+    grid-template-columns: minmax(0, 1.5fr) minmax(220px, 1fr);
+    align-items: center;
+  }
+}
+
 /* Long URL / link rows */
 .link-row {
   display: flex;
@@ -812,4 +826,161 @@ textarea:focus-visible,
   .modal-actions > .btn {
     flex: 1 1 auto;
   }
+}
+
+/* Shared Wide Modal & Key-Value Detail Grid (Admin & Community Modals) */
+.um-modal-wide {
+  max-width: 680px;
+}
+
+.um-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@media (min-width: 540px) {
+  .um-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.um-detail-item {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.um-detail-item.is-full {
+  grid-column: 1 / -1;
+}
+
+.um-detail-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.um-detail-val {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.um-user-submeta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.um-email-cell {
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+/* Shared Post Media Attachments (CampusFeed, Profile, Alumni Posts) */
+.post-media-photo-wrap {
+  margin-top: var(--space-2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  max-height: 320px;
+  background-color: var(--bg-surface-alt);
+}
+
+.post-media-photo-wrap.is-multi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0.5rem;
+  max-height: none;
+  overflow: visible;
+}
+
+@media (min-width: 480px) {
+  .post-media-photo-wrap.is-multi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.post-media-photo {
+  width: 100%;
+  height: 100%;
+  max-height: 320px;
+  object-fit: cover;
+  display: block;
+}
+
+.post-media-photo-wrap.is-multi .post-media-photo {
+  height: auto;
+  aspect-ratio: 16 / 10;
+  max-height: 220px;
+  border-radius: var(--radius-sm);
+}
+
+.post-media-video-wrap {
+  margin-top: var(--space-2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background-color: #000;
+}
+
+.post-media-video {
+  width: 100%;
+  max-height: 300px;
+  display: block;
+}
+
+.post-file-attachment-card {
+  margin-top: var(--space-2);
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid #6366f1;
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.file-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.file-icon {
+  font-size: 1.4rem;
+  flex-shrink: 0;
+}
+
+.file-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.file-size {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.file-download-btn {
+  font-weight: 600;
+  flex-shrink: 0;
 }

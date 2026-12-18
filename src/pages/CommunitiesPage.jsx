@@ -297,7 +297,7 @@ export function CommunitiesPage() {
           )}
         </div>
 
-        <div className="filter-bar-toolbar" style={{ marginTop: 'var(--space-4)' }}>
+        <div className="filter-bar-split" style={{ marginTop: 'var(--space-4)' }}>
           <input
             type="search"
             className="form-input"
